@@ -13,6 +13,8 @@ Implement these changes incrementally. Inspect the existing codebase and preserv
 
 ## 2. Requirement: Separate columns by unique part number
 
+> **Reverted.** At the owner's request this requirement was undone: one column per part number made far too many columns. A category is again ONE column, and a gun with several part numbers for it gets them clubbed in the cell, de-duplicated and newline-joined. Auto-fill merges matrices that were already split (ADAPTER-1, ADAPTER-2 ...) back into one column per category, re-homing every value. Requirements 3 to 5 (export headers, Consumables first, Columns from BOM) are unchanged. The text below is kept as the record of what was asked.
+
 ### Current behavior
 
 Multiple part numbers with the same part name may appear in alternate rows within one matrix column.
@@ -236,13 +238,13 @@ This appendix records how Anvil implements the requirements above. The requireme
 
 **Identity.** Category names are grouped after trim, uppercase and collapsing internal spaces. Part numbers are trimmed only. Case, inner spaces and dashes stay significant. Part numbers that differ only in case or spacing stay separate and are flagged for review.
 
-**Naming.** A category with one part number keeps its name (`ADAPTER`). A category with two or more distinct part numbers is split into `ADAPTER-1`, `ADAPTER-2` ... once, for the whole matrix. A split category stays split, so names stay stable. On a later run, existing columns keep their part number and suffix, and a new part number gets the next unused suffix. New suffixes follow the original BOM order (first matrix row that has the part, then its BOM line), then the part number. Part numbers found only in existing cells come after.
+**Naming.** One column per category (`ADAPTER`). A gun whose BOM has several part numbers for the category gets them clubbed in its cell, de-duplicated and newline-joined. A re-run keeps the existing cell order and appends only new BOM part numbers, in BOM order. (The per-part-number split, `ADAPTER-1`, `ADAPTER-2` ..., was reverted; see section 2.) A hand-made column that merely ends in `-<digits>` with no sibling, such as `M-8`, is its own category.
 
-**Visibility.** A `PART NO.` row under the header shows the part number of each column, in the grid and in the export. A column that still holds several part numbers (a matrix saved before this change) shows them all and is marked.
+**Visibility.** A `PART NO.` row under the header shows the part number of each column, in the grid and in the export. A column that holds several part numbers shows them all, one per line.
 
 **Missing and inconsistent data.** A BOM line that matches a category but has no part number is never placed in a column and never merged. It is listed in a review panel after Auto-fill. The same part number with different descriptions stays one column and is listed for review.
 
-**Locked columns.** A category that has a locked column is left exactly as it is: no split and no fill.
+**Locked columns.** A category that has a locked column is left exactly as it is: no merge and no fill.
 
 **Order.** The 7 metadata columns come first, in the order of section 3. Part columns follow: Consumables, then Spares, then everything else. A column is a Consumable when its stored type is Consumable, or when its type is the default (Spare or blank) and its category is a consumable preset (the rule the matcher already uses for its copper filter). Any other type (kit, drawing, hardware, unknown) is the fallback class: it sorts after Spares and is never dropped. The relative order inside each class is kept. In Configure columns, a column can move only inside its class.
 
@@ -250,7 +252,7 @@ This appendix records how Anvil implements the requirements above. The requireme
 
 **Material and "Columns from BOM".** The panel now lists BOM fields as well as categories. The fields come from the keys the BOM lines actually carry, not from an allowlist. Original-header cells in `bom_lines.raw` are matched after normalising case, spaces, underscores and trailing punctuation, and the original labels are shown. Duplicate headers are listed; the first non-empty value is used. Part No., Qty and Level are excluded with the reason shown. Material, Material Number, Part Number and Description stay separate fields. A selected field becomes a header row under each part column, filled from the BOM lines of the matrix's guns. When Material is missing, the panel says why and lists the accepted headers. At BOM import, every built-in format now accepts the same material headers.
 
-**Existing matrices.** A saved matrix loads exactly as stored; nothing is rewritten on read. The new model applies when Auto-fill runs. The split is lossless: every part number already in a category's cells moves to its own column, including manual part numbers that are in no BOM. Column order is a view rule; it is saved the next time the matrix is saved.
+**Existing matrices.** A saved matrix loads exactly as stored; nothing is rewritten on read. The new model applies when Auto-fill runs. A matrix saved while the split was live is merged back into one column per category on its next Auto-fill. The merge is lossless: every part number in the split columns moves into the kept column (the plain one, else the first split column renamed to the category), including manual part numbers that are in no BOM. Column order is a view rule; it is saved the next time the matrix is saved.
 
 **Recommended Qty.** The description of a recommended row is the category (`ADAPTER`), not the split column name, so a split matrix produces the same rows as before and human edits and quote links carry over. Installed Qty is still the count of guns.
 

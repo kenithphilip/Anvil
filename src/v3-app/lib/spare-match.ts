@@ -403,8 +403,8 @@ export interface SpareGenerationFlag {
 export interface SpareGeneration extends AutoFillOutcome {
   cols: any[];
   flags: SpareGenerationFlag[];
-  /** Groups that were split (or re-split): from = removed columns, to = the group's columns now. */
-  splits: Array<{ group: string; from: string[]; to: string[]; created: string[] }>;
+  /** Legacy split families merged back into one column: from = merged-away columns, to = the kept column. */
+  merges: Array<{ group: string; from: string[]; to: string[] }>;
 }
 
 /** Consumables first, then Spares, then the fallback class (shared rule). */
@@ -416,9 +416,9 @@ export const buildSpareSheet = (args: { cols: any[]; rows: any[]; attributes?: a
 
 /**
  * Matrix generation (Auto-fill): match every gun's BOM into the category
- * columns, then apply ONE global part-number-to-column plan (see
- * src/api/_lib/spare-matrix-columns.js). A category with 2+ part numbers is
- * split into CAT-1, CAT-2 ...; one part number keeps today's single column.
+ * columns (see src/api/_lib/spare-matrix-columns.js). ONE column per category:
+ * a gun with several part numbers for it gets them clubbed in the cell,
+ * newline-joined. Legacy CAT-1, CAT-2 ... columns are merged back into one.
  *
  * Pure, and that is the entire point. Auto-fill once ran inside a `setDraft`
  * updater with its counters declared in the enclosing scope and read on the
@@ -427,11 +427,12 @@ export const buildSpareSheet = (args: { cols: any[]; rows: any[]; attributes?: a
  * the counts with the rows means the number shown is the number produced.
  */
 export const generateSpareMatrix = ({
-  cols, rows, linesByGun, makeId,
+  cols, rows, linesByGun,
 }: {
   cols: any[];
   rows: any[];
   linesByGun: Map<string, SpareBomItem[]>;
+  /** Unused since the per-part-number split was reverted; kept so callers still type-check. */
   makeId?: () => string;
 }): SpareGeneration => {
   const rowList = Array.isArray(rows) ? rows : [];
@@ -449,13 +450,13 @@ export const generateSpareMatrix = ({
     }
     return out;
   });
-  return planSpareColumns({ cols: cols || [], rows: rowList, matchesByRow, makeId }) as SpareGeneration;
+  return planSpareColumns({ cols: cols || [], rows: rowList, matchesByRow }) as SpareGeneration;
 };
 
 /**
  * Row-level view of generateSpareMatrix for callers that only hold column
  * names (kept for compatibility). A category with 2+ part numbers comes back
- * split into CAT-1, CAT-2 ... keys, exactly as the worksheet generates it.
+ * clubbed in one key ("PN-1\nPN-2"), exactly as the worksheet generates it.
  */
 export const computeAutoFill = (
   rows: any[],

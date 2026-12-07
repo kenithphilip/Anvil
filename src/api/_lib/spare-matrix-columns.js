@@ -361,7 +361,28 @@ export const buildSheetLayout = ({ cols, rows, isConsumableName, attributes } = 
   };
 };
 
-const metaCell = (r, key) => (r && r[key] != null ? r[key] : "");
+// Guns one matrix row stands for. ONE entry mode per row, so nobody types the
+// same number in three columns: L-QTY and/or R-QTY filled -> L + R (QTY is
+// derived); both blank -> QTY; nothing -> 1. A typed QTY that disagrees with
+// L + R loses and is reported as a mismatch. Assumes L and R guns use the
+// same parts. Shared by the Recommended recompute, the worksheet and the export.
+const qtyNum = (v) => { if (v === "" || v == null) return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+export const gunQty = (row) => {
+  const l = qtyNum(row && row.l_qty);
+  const r = qtyNum(row && row.r_qty);
+  const q = qtyNum(row && row.qty);
+  if (l != null || r != null) {
+    const qty = (l || 0) + (r || 0);
+    return { qty, mode: "handed", l: l || 0, r: r || 0, typed: q, mismatch: q != null && q !== qty };
+  }
+  if (q != null) return { qty: q, mode: "qty", l: null, r: null, typed: q, mismatch: false };
+  return { qty: 1, mode: "default", l: null, r: null, typed: null, mismatch: false };
+};
+
+const metaCell = (r, key) => {
+  if (key === "qty") { const g = gunQty(r); if (g.mode === "handed") return g.qty; } // export QTY = what the grid shows
+  return r && r[key] != null ? r[key] : "";
+};
 
 // Array-of-arrays: header row, header-metadata rows (PART NO., then any
 // selected BOM fields), then one row per gun. The metadata-row label sits in

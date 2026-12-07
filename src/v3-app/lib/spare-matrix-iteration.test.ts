@@ -10,7 +10,7 @@ import * as XLSXmod from "xlsx";
 import { generateSpareMatrix, computeAutoFill, orderSpareColumns, buildSpareSheet, type SpareBomItem } from "./spare-match";
 import {
   META_COLUMNS, EXTRA_META_COLUMNS, PART_NO_ROW_LABEL, layoutToAoa, columnGroupOf, parseSplitName,
-  discoverBomFields, bomFieldIndex, bomFieldValue, normGroupName, normPartNo, planSpareColumns,
+  discoverBomFields, bomFieldIndex, bomFieldValue, normGroupName, normPartNo, planSpareColumns, gunQty,
 } from "../../api/_lib/spare-matrix-columns.js";
 
 const XLSX: any = (XLSXmod as any).read ? XLSXmod : (XLSXmod as any).default;
@@ -338,5 +338,46 @@ describe("planner guards", () => {
     expect(names(out.cols)).toEqual(["M-8", "TIP"]);
     expect(out.rows[0].values).toEqual({ "M-8": "B-1" });
     expect(out.merges).toEqual([]);
+  });
+});
+
+describe("gun quantity: one entry mode per row", () => {
+  it("handed: L-QTY and/or R-QTY filled -> L + R", () => {
+    expect(gunQty({ l_qty: 2, r_qty: 3 })).toMatchObject({ qty: 5, mode: "handed", l: 2, r: 3, mismatch: false });
+    expect(gunQty({ l_qty: 2 })).toMatchObject({ qty: 2, mode: "handed", l: 2, r: 0 });
+    expect(gunQty({ r_qty: "4" })).toMatchObject({ qty: 4, mode: "handed", r: 4 });
+  });
+
+  it("explicit zeros are handed: L 0 + R 0 = 0 guns, and a typed QTY 6 is a mismatch", () => {
+    expect(gunQty({ l_qty: 0, r_qty: 0, qty: 6 })).toMatchObject({ qty: 0, mode: "handed", typed: 6, mismatch: true });
+  });
+
+  it("qty mode when L and R are blank; default 1 when nothing is filled", () => {
+    expect(gunQty({ qty: 4 })).toMatchObject({ qty: 4, mode: "qty", mismatch: false });
+    expect(gunQty({ qty: "", l_qty: "", r_qty: "" })).toMatchObject({ qty: 1, mode: "default" });
+    expect(gunQty({ qty: null, l_qty: null, r_qty: null })).toMatchObject({ qty: 1, mode: "default" });
+    expect(gunQty(null)).toMatchObject({ qty: 1, mode: "default" });
+  });
+
+  it("L + R wins over a typed QTY that disagrees, and says so", () => {
+    expect(gunQty({ l_qty: 1, r_qty: 1, qty: 5 })).toMatchObject({ qty: 2, mode: "handed", typed: 5, mismatch: true });
+    expect(gunQty({ l_qty: 1, r_qty: 1, qty: 2 })).toMatchObject({ qty: 2, mismatch: false });
+  });
+
+  it("ignores junk and negative numbers", () => {
+    expect(gunQty({ qty: "abc" })).toMatchObject({ qty: 1, mode: "default" });
+    expect(gunQty({ qty: -3 })).toMatchObject({ qty: 1, mode: "default" });
+    expect(gunQty({ l_qty: -1, qty: 2 })).toMatchObject({ qty: 2, mode: "qty" });
+  });
+
+  it("the export writes QTY = L + R for a handed row, and the typed QTY otherwise", () => {
+    const rows = [
+      row("G1", { TIP: "T-1" }, { qty: 9, l_qty: 2, r_qty: 1 }),
+      row("G2", { TIP: "T-1" }, { qty: 4 }),
+    ];
+    const aoa = layoutToAoa(buildSpareSheet({ cols: [col("TIP", "consumable")], rows }), rows, { metaRows: false });
+    const q = aoa[0].indexOf("QTY");
+    expect(aoa[1][q]).toBe(3);
+    expect(aoa[2][q]).toBe(4);
   });
 });

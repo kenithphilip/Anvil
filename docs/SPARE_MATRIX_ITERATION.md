@@ -254,6 +254,14 @@ This appendix records how Anvil implements the requirements above. The requireme
 
 **Existing matrices.** A saved matrix loads exactly as stored; nothing is rewritten on read. The new model applies when Auto-fill runs. A matrix saved while the split was live is merged back into one column per category on its next Auto-fill. The merge is lossless: every part number in the split columns moves into the kept column (the plain one, else the first split column renamed to the category), including manual part numbers that are in no BOM. Column order is a view rule; it is saved the next time the matrix is saved.
 
-**Recommended Qty.** The description of a recommended row is the category (`ADAPTER`), not the split column name, so a split matrix produces the same rows as before and human edits and quote links carry over. Installed Qty is still the count of guns.
+**Recommended Qty.** The description of a recommended row is the category (`ADAPTER`), not the split column name, so a split matrix produces the same rows as before and human edits and quote links carry over. Installed Qty counts guns, not rows: each row that carries the part adds its gun count, and a part counts once per row. A row's gun count has ONE entry mode, so nobody types the same number twice:
+
+| Row has | Guns | QTY cell |
+|---|---|---|
+| L-QTY and/or R-QTY | L-QTY + R-QTY | derived, read-only |
+| only QTY | QTY | editable |
+| nothing | 1 | editable |
+
+A typed QTY that disagrees with L-QTY + R-QTY (an imported or older row) loses: L + R is used and the QTY cell is highlighted with the reason. Clearing L and R makes QTY editable again. The export writes the same QTY the grid shows. This assumes L and R guns use the same parts. One helper (`gunQty`) holds the rule for the recompute, the worksheet and the export.
 
 **Database.** No migration. The BOM-field selection is a per-matrix view setting stored in the browser, like hidden columns.

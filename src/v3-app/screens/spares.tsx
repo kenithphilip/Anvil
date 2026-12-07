@@ -6,7 +6,7 @@ import { AnvilBackend } from "../lib/api";
 import { matchSpares, generateSpareMatrix, orderSpareColumns, buildSpareSheet, SPARE_PRESETS, isConsumableCol, nameMatchCandidates, suggestSpareColumns, type SpareBomItem, type SpareSuggestion, type SpareGenerationFlag } from "../lib/spare-match";
 import {
   META_COLUMNS, EXTRA_META_COLUMNS, BOM_FIELD_RULES, layoutToAoa, discoverBomFields, bomFieldIndex,
-  columnGroupOf, columnClass,
+  columnGroupOf, columnClass, gunQty,
 } from "../../api/_lib/spare-matrix-columns.js";
 import { MATERIAL_HEADER_ALIASES } from "../../api/_lib/bom-format.js";
 import { lsGet, lsSet } from "../lib/storage-keys";
@@ -502,7 +502,13 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
   const onRowMetaChange = (rowId, field, val) => {
     dirty((d) => ({
       ...d,
-      rows: (d.rows || []).map((r) => r.id === rowId ? { ...r, [field]: SM_NUM_ROW_FIELDS.has(field) ? (val === "" ? "" : (Number(val) || 0)) : val } : r),
+      rows: (d.rows || []).map((r) => {
+        if (r.id !== rowId) return r;
+        const next = { ...r, [field]: SM_NUM_ROW_FIELDS.has(field) ? (val === "" ? "" : (Number(val) || 0)) : val };
+        // L/R entry derives QTY. Clearing both leaves QTY as it was, editable again.
+        if (field === "l_qty" || field === "r_qty") { const g = gunQty(next); if (g.mode === "handed") next.qty = g.qty; }
+        return next;
+      }),
     }));
   };
 
@@ -787,8 +793,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
     setBusySync(true);
     try {
       // Persist current worksheet edits, then recompute the Recommended
-      // sheet server-side: installed_qty = COUNT of guns per (category,
-      // part). Human-edited fields are preserved by the server. Cancel the
+      // sheet server-side: installed_qty = guns per row (L-QTY + R-QTY, else
+      // QTY), summed per (category, part). Human-edited fields are preserved by the server. Cancel the
       // pending debounced autosave first so it can't fire a torn/duplicate
       // write over this one.
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -799,7 +805,7 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
       onChange(next);
       setDraft(next);
       setSaveState("idle");   // edits just persisted; clear the dirty flag
-      window.notifySuccess?.("Recommended spares recompiled", `${rec.length} parts · installed qty counted across guns.`);
+      window.notifySuccess?.("Recommended spares recompiled", `${rec.length} parts · installed qty = guns per row (L-QTY + R-QTY, else QTY), summed.`);
     } catch (err) {
       window.notifyError?.("Recompile failed", String((err && err.message) || err));
     } finally {
@@ -1222,18 +1228,36 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                           <Btn sm onClick={() => r.gun_no && setBomGun(r.gun_no)} disabled={!r.gun_no} title="Open this gun's full BOM">{Icon.layers} BOM</Btn>
                         </div>
                       </td>
-                      {frozen.stations.map((sc, si) => (
-                        <td key={sc.key} className={sc.num ? "r mono" : "mono"}
-                          style={{ position: "sticky", left: sc.left, background: "var(--paper)", zIndex: 1, boxSizing: "border-box", ...(si === frozen.stations.length - 1 ? { borderRight: "2px solid var(--hairline)" } : {}) }}>
-                          <input
-                            className="input mono"
-                            type={sc.num ? "number" : "text"}
-                            value={(r as any)[sc.key] != null ? (r as any)[sc.key] : ""}
-                            onChange={(e) => onRowMetaChange(r.id, sc.key, e.target.value)}
-                            style={{ height: 26, fontSize: 11.5, padding: "0 4px", width: "100%", boxSizing: "border-box", textAlign: sc.num ? "right" : "left" }}
-                          />
-                        </td>
-                      ))}
+                      {frozen.stations.map((sc, si) => {
+                        // QTY has one entry mode per row: L-QTY/R-QTY filled -> QTY is derived (read-only).
+                        const g = sc.key === "qty" ? gunQty(r) : null;
+                        const derived = !!g && g.mode === "handed";
+                        const tip = !g ? undefined
+                          : !derived ? "Guns on this row. Type QTY, or fill L-QTY / R-QTY instead (then QTY = L-QTY + R-QTY)."
+                            : g.mismatch ? `QTY ${g.typed} was entered, but L-QTY + R-QTY = ${g.qty}; ${g.qty} is used. Clear L/R to type QTY instead.`
+                              : `Derived: L-QTY ${g.l} + R-QTY ${g.r}. Clear L/R to type QTY instead.`;
+                        return (
+                          <td key={sc.key} className={sc.num ? "r mono" : "mono"}
+                            style={{ position: "sticky", left: sc.left, background: "var(--paper)", zIndex: 1, boxSizing: "border-box", ...(si === frozen.stations.length - 1 ? { borderRight: "2px solid var(--hairline)" } : {}) }}>
+                            <input
+                              className="input mono"
+                              type={sc.num ? "number" : "text"}
+                              data-sm-field={sc.key}
+                              data-sm-qty-mode={g ? g.mode : undefined}
+                              title={tip}
+                              readOnly={derived}
+                              aria-readonly={derived || undefined}
+                              value={derived ? g.qty : ((r as any)[sc.key] != null ? (r as any)[sc.key] : "")}
+                              onChange={(e) => onRowMetaChange(r.id, sc.key, e.target.value)}
+                              style={{
+                                height: 26, fontSize: 11.5, padding: "0 4px", width: "100%", boxSizing: "border-box", textAlign: sc.num ? "right" : "left",
+                                ...(derived ? { background: "var(--paper-2)", color: "var(--ink-3)" } : {}),
+                                ...(g && g.mismatch ? { color: "var(--warn, #b45309)", borderColor: "var(--warn, #b45309)" } : {}),
+                              }}
+                            />
+                          </td>
+                        );
+                      })}
                       {visibleCols.map((c) => {
                         const cellVal = (r.values || {})[c.col_name] || "";
                         // Locked columns are read-only. Otherwise the cell is no
@@ -1281,7 +1305,7 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
 
       {/* Recommended spares sheet (lives inside the matrix) */}
       {recView && (
-        <Card title="Recommended spares" eyebrow="installed qty counted across guns · feeds the quote"
+        <Card title="Recommended spares" eyebrow="installed qty = guns per row (L-QTY + R-QTY, else QTY), summed · feeds the quote"
               right={<>
                 <Btn sm kind="ghost" onClick={onSyncRecommended} disabled={busySync}>{busySync ? "…" : <>{Icon.cycle} Recompile from grid</>}</Btn>
                 {/* Bulk auto-fill recommended qty — no per-row typing. */}

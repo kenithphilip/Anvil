@@ -6,7 +6,7 @@ import { AnvilBackend } from "../lib/api";
 import { matchSpares, generateSpareMatrix, orderSpareColumns, buildSpareSheet, SPARE_PRESETS, isConsumableCol, nameMatchCandidates, suggestSpareColumns, type SpareBomItem, type SpareSuggestion, type SpareGenerationFlag } from "../lib/spare-match";
 import {
   META_COLUMNS, EXTRA_META_COLUMNS, BOM_FIELD_RULES, layoutToAoa, discoverBomFields, bomFieldIndex,
-  columnGroupOf, columnClass,
+  columnGroupOf, columnClass, gunQty,
 } from "../../api/_lib/spare-matrix-columns.js";
 import { MATERIAL_HEADER_ALIASES } from "../../api/_lib/bom-format.js";
 import { lsGet, lsSet } from "../lib/storage-keys";
@@ -502,7 +502,13 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
   const onRowMetaChange = (rowId, field, val) => {
     dirty((d) => ({
       ...d,
-      rows: (d.rows || []).map((r) => r.id === rowId ? { ...r, [field]: SM_NUM_ROW_FIELDS.has(field) ? (val === "" ? "" : (Number(val) || 0)) : val } : r),
+      rows: (d.rows || []).map((r) => {
+        if (r.id !== rowId) return r;
+        const next = { ...r, [field]: SM_NUM_ROW_FIELDS.has(field) ? (val === "" ? "" : (Number(val) || 0)) : val };
+        // L/R entry derives QTY. Clearing both leaves QTY as it was, editable again.
+        if (field === "l_qty" || field === "r_qty") { const g = gunQty(next); if (g.mode === "handed") next.qty = g.qty; }
+        return next;
+      }),
     }));
   };
 
@@ -575,11 +581,11 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
   // Matches each gun's BOM parts INTO the spare-category columns - same
   // engine as the standalone tool (part-name keyword + part-number pattern
   // + copper-material filter for consumables). A cell holds a part number.
-  // A category with 2+ part numbers across the matrix is split into
-  // CAT-1, CAT-2 ... (one column per part number, one global mapping; see
-  // src/api/_lib/spare-matrix-columns.js). Values already in a category's
-  // cells are re-homed into their own column, never dropped. A category with
-  // a locked column is left exactly as it is.
+  // ONE column per category: a gun with several part numbers for it gets them
+  // clubbed in the cell, newline-joined (see src/api/_lib/spare-matrix-columns.js).
+  // Legacy split columns (CAT-1, CAT-2 ...) are merged back into one, and
+  // their values re-homed, never dropped. A category with a locked column is
+  // left exactly as it is.
   const onAutoFill = async () => {
     const colNames = (draft.cols || []).map((c) => c.col_name);
     if (!colNames.length) {
@@ -605,17 +611,17 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
       // read while still 0 and the toast always said "0 cells filled across 0
       // gun(s)" however much it had filled in.
       const base = latestRef.current?.draft || draft;
-      const outcome = generateSpareMatrix({ cols: base.cols || [], rows: base.rows || [], linesByGun, makeId: smUid });
+      const outcome = generateSpareMatrix({ cols: base.cols || [], rows: base.rows || [], linesByGun });
       dirty((d) => ({ ...d, cols: orderSpareColumns(outcome.cols), rows: outcome.rows }));
-      // A hidden category stays hidden after it is split.
-      const hide = outcome.splits.filter((s) => s.from.some((n) => hiddenCols.has(n)));
+      // A hidden category stays hidden after its legacy split columns are merged.
+      const hide = outcome.merges.filter((s) => s.from.some((n) => hiddenCols.has(n)));
       if (hide.length) { const n = new Set(hiddenCols); hide.forEach((s) => s.to.forEach((t) => n.add(t))); persistHidden(n); }
       setGenFlags(outcome.flags);
-      const splitText = outcome.splits.filter((s) => s.created.length)
-        .map((s) => ` ${s.group}: ${s.to.length} columns, one per part number.`).join("");
+      const m = outcome.merges;
+      const mergeText = m.length ? ` ${m.length} ${m.length === 1 ? "category" : "categories"} merged back into one column each (${m.map((s) => s.group).join(", ")}).` : "";
       const review = outcome.flags.length ? ` ${outcome.flags.length} item(s) to review below.` : "";
       const tail = outcome.emptyGuns ? ` ${outcome.emptyGuns} gun(s) had no imported BOM.` : "";
-      window.notifySuccess?.("Auto-fill complete", `${outcome.filled} cells filled across ${outcome.matchedGuns} gun(s).${splitText}${review}${tail}`);
+      window.notifySuccess?.("Auto-fill complete", `${outcome.filled} cells filled across ${outcome.matchedGuns} gun(s).${mergeText}${review}${tail}`);
     } catch (err) {
       window.notifyError?.("Auto-fill failed", String(err.message || err));
     } finally {
@@ -787,8 +793,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
     setBusySync(true);
     try {
       // Persist current worksheet edits, then recompute the Recommended
-      // sheet server-side: installed_qty = COUNT of guns per (category,
-      // part). Human-edited fields are preserved by the server. Cancel the
+      // sheet server-side: installed_qty = guns per row (L-QTY + R-QTY, else
+      // QTY), summed per (category, part). Human-edited fields are preserved by the server. Cancel the
       // pending debounced autosave first so it can't fire a torn/duplicate
       // write over this one.
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -799,7 +805,7 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
       onChange(next);
       setDraft(next);
       setSaveState("idle");   // edits just persisted; clear the dirty flag
-      window.notifySuccess?.("Recommended spares recompiled", `${rec.length} parts · installed qty counted across guns.`);
+      window.notifySuccess?.("Recommended spares recompiled", `${rec.length} parts · installed qty = guns per row (L-QTY + R-QTY, else QTY), summed.`);
     } catch (err) {
       window.notifyError?.("Recompile failed", String((err && err.message) || err));
     } finally {
@@ -1195,8 +1201,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                           const v = mr.key === "part_no" ? p.part_no_label : (p.attrs[mr.key] || "");
                           const mixed = mr.key === "part_no" && p.part_nos.length > 1;
                           return (
-                            <th key={p.col.id} className="mono" title={v ? (mixed ? `${p.part_nos.length} part numbers in this column; Auto-fill splits it one per part number.\n${v}` : v) : ""}
-                              style={{ ...cell, zIndex: 3, fontWeight: 500, color: mixed ? "var(--warn, #b45309)" : "var(--ink-2)" }}>
+                            <th key={p.col.id} className="mono" title={v ? (mixed ? `${p.part_nos.length} part numbers in this column.\n${v}` : v) : ""}
+                              style={{ ...cell, zIndex: 3, fontWeight: 500, color: "var(--ink-2)" }}>
                               <span data-sm-meta-cell>{v}</span>
                             </th>
                           );
@@ -1222,18 +1228,36 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                           <Btn sm onClick={() => r.gun_no && setBomGun(r.gun_no)} disabled={!r.gun_no} title="Open this gun's full BOM">{Icon.layers} BOM</Btn>
                         </div>
                       </td>
-                      {frozen.stations.map((sc, si) => (
-                        <td key={sc.key} className={sc.num ? "r mono" : "mono"}
-                          style={{ position: "sticky", left: sc.left, background: "var(--paper)", zIndex: 1, boxSizing: "border-box", ...(si === frozen.stations.length - 1 ? { borderRight: "2px solid var(--hairline)" } : {}) }}>
-                          <input
-                            className="input mono"
-                            type={sc.num ? "number" : "text"}
-                            value={(r as any)[sc.key] != null ? (r as any)[sc.key] : ""}
-                            onChange={(e) => onRowMetaChange(r.id, sc.key, e.target.value)}
-                            style={{ height: 26, fontSize: 11.5, padding: "0 4px", width: "100%", boxSizing: "border-box", textAlign: sc.num ? "right" : "left" }}
-                          />
-                        </td>
-                      ))}
+                      {frozen.stations.map((sc, si) => {
+                        // QTY has one entry mode per row: L-QTY/R-QTY filled -> QTY is derived (read-only).
+                        const g = sc.key === "qty" ? gunQty(r) : null;
+                        const derived = !!g && g.mode === "handed";
+                        const tip = !g ? undefined
+                          : !derived ? "Guns on this row. Type QTY, or fill L-QTY / R-QTY instead (then QTY = L-QTY + R-QTY)."
+                            : g.mismatch ? `QTY ${g.typed} was entered, but L-QTY + R-QTY = ${g.qty}; ${g.qty} is used. Clear L/R to type QTY instead.`
+                              : `Derived: L-QTY ${g.l} + R-QTY ${g.r}. Clear L/R to type QTY instead.`;
+                        return (
+                          <td key={sc.key} className={sc.num ? "r mono" : "mono"}
+                            style={{ position: "sticky", left: sc.left, background: "var(--paper)", zIndex: 1, boxSizing: "border-box", ...(si === frozen.stations.length - 1 ? { borderRight: "2px solid var(--hairline)" } : {}) }}>
+                            <input
+                              className="input mono"
+                              type={sc.num ? "number" : "text"}
+                              data-sm-field={sc.key}
+                              data-sm-qty-mode={g ? g.mode : undefined}
+                              title={tip}
+                              readOnly={derived}
+                              aria-readonly={derived || undefined}
+                              value={derived ? g.qty : ((r as any)[sc.key] != null ? (r as any)[sc.key] : "")}
+                              onChange={(e) => onRowMetaChange(r.id, sc.key, e.target.value)}
+                              style={{
+                                height: 26, fontSize: 11.5, padding: "0 4px", width: "100%", boxSizing: "border-box", textAlign: sc.num ? "right" : "left",
+                                ...(derived ? { background: "var(--paper-2)", color: "var(--ink-3)" } : {}),
+                                ...(g && g.mismatch ? { color: "var(--warn, #b45309)", borderColor: "var(--warn, #b45309)" } : {}),
+                              }}
+                            />
+                          </td>
+                        );
+                      })}
                       {visibleCols.map((c) => {
                         const cellVal = (r.values || {})[c.col_name] || "";
                         // Locked columns are read-only. Otherwise the cell is no
@@ -1281,7 +1305,7 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
 
       {/* Recommended spares sheet (lives inside the matrix) */}
       {recView && (
-        <Card title="Recommended spares" eyebrow="installed qty counted across guns · feeds the quote"
+        <Card title="Recommended spares" eyebrow="installed qty = guns per row (L-QTY + R-QTY, else QTY), summed · feeds the quote"
               right={<>
                 <Btn sm kind="ghost" onClick={onSyncRecommended} disabled={busySync}>{busySync ? "…" : <>{Icon.cycle} Recompile from grid</>}</Btn>
                 {/* Bulk auto-fill recommended qty — no per-row typing. */}
@@ -1656,7 +1680,7 @@ export const SuggestColsPanel = ({ guns, existing, onAdd, onClose, fields, onFie
     () => Array.from(new Set((guns || []).map((g: any) => String(g || "").trim()).filter(Boolean))) as string[],
     [guns],
   );
-  // Existing columns as CATEGORIES: a split ADAPTER-1 / ADAPTER-2 pair means
+  // Existing columns as CATEGORIES: a legacy split ADAPTER-1 / ADAPTER-2 pair means
   // ADAPTER is already a column and is not offered again.
   const existingNames = useMemo(() => {
     const names = (existing || []).map((c: any) => (c && c.col_name != null ? c.col_name : c)).filter(Boolean);

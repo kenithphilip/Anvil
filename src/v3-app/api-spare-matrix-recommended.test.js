@@ -1,5 +1,6 @@
-// PR4: recompute_recommended (installed_qty = COUNT of guns per part;
-// human edits preserved) + recommended PATCH. In-memory Supabase fake.
+// PR4: recompute_recommended (installed_qty = guns per part: each row counts
+// L-QTY + R-QTY, else QTY, else 1; human edits preserved) + recommended PATCH.
+// In-memory Supabase fake.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -17,7 +18,7 @@ vi.mock("../api/_lib/supabase.js", () => ({
       const rowsRef = () => H.store[table];
       const q = {
         _op: "select", _filters: [], _payload: null, _select: false,
-        select() { this._select = true; return this; },
+        select(cols) { this._select = true; if (this._op === "select" && cols && cols !== "*") this._cols = String(cols).split(",").map((c) => c.trim()); return this; },
         insert(p) { this._op = "insert"; this._payload = p; return this; },
         update(p) { this._op = "update"; this._payload = p; return this; },
         upsert(p, opts) { this._op = "upsert"; this._payload = p; this._onConflict = (opts && opts.onConflict) ? String(opts.onConflict).split(",").map((s) => s.trim()) : null; return this; },
@@ -29,7 +30,11 @@ vi.mock("../api/_lib/supabase.js", () => ({
         _exec(single) {
           const store = rowsRef();
           let data = null;
-          if (this._op === "select") { const hit = store.filter((r) => this._match(r)); data = single ? (hit[0] || null) : hit; }
+          if (this._op === "select") {
+            const pick = (r) => (this._cols ? Object.fromEntries(this._cols.filter((c) => c in r).map((c) => [c, r[c]])) : r);
+            const hit = store.filter((r) => this._match(r)).map(pick);
+            data = single ? (hit[0] || null) : hit;
+          }
           else if (this._op === "insert" || this._op === "upsert") {
             const items = Array.isArray(this._payload) ? this._payload : [this._payload];
             const out = items.map((it) => {
@@ -208,5 +213,44 @@ describe("recompute_recommended with split columns", () => {
     // Replaced, not duplicated: the old row was not quoted.
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ description: "ADAPTER-2", recommended_qty: 7 });
+  });
+});
+
+// Installed qty counts GUNS, not rows: a row stands for L-QTY + R-QTY guns
+// when either is filled, else QTY guns, else 1 (gunQty in
+// _lib/spare-matrix-columns.js). A stale typed QTY loses to L + R.
+describe("recompute_recommended counts guns per row", () => {
+  const qtyStore = (cols, rows, recommended = []) => ({
+    spare_matrix: [{ id: "m3", tenant_id: "t-1" }],
+    spare_matrix_columns: cols.map((c, i) => ({ id: "g" + i, tenant_id: "t-1", matrix_id: "m3", category: "Consumable", ...c })),
+    spare_matrix_rows: rows.map((r, i) => ({ id: "w" + i, tenant_id: "t-1", matrix_id: "m3", position: i, gun_no: "G" + i, ...r })),
+    recommended_spares: recommended,
+  });
+
+  it("sums L-QTY + R-QTY, else QTY, else 1; scales Min/Max; keeps the human qty", async () => {
+    H.store = qtyStore([{ col_name: "TIP" }, { col_name: "SHUNT" }], [
+      { qty: 9, l_qty: 2, r_qty: 3, spare_values: { TIP: "TIP-X", SHUNT: "SHN-Z" } },  // 5 guns, stale QTY 9
+      { qty: 4, spare_values: { TIP: "TIP-X" } },                                          // 4 guns
+      { r_qty: 1, spare_values: { TIP: "TIP-Y", SHUNT: "SHN-Z" } },                       // 1 gun (R only)
+      { spare_values: { SHUNT: "SHN-Z" } },                                                 // nothing -> 1
+    ], [{ id: "h1", tenant_id: "t-1", matrix_id: "m3", part_no: "TIP-X", description: "TIP", recommended_qty: 12, installed_qty: 0 }]);
+    const out = await run(recompute, { method: "POST", query: { id: "m3" } });
+    expect(out.statusCode).toBe(200);
+    const byKey = Object.fromEntries(out.body.recommended.map((r) => [r.description + "|" + r.part_no, r]));
+    expect(byKey["TIP|TIP-X"].installed_qty).toBe(9);      // 5 + 4
+    expect(byKey["TIP|TIP-Y"].installed_qty).toBe(1);
+    expect(byKey["SHUNT|SHN-Z"].installed_qty).toBe(7);    // 5 + 1 + 1
+    expect(byKey["SHUNT|SHN-Z"].recommended_min).toBe(7);
+    expect(byKey["SHUNT|SHN-Z"].recommended_max).toBe(Math.ceil(7 * 1.5));
+    expect(byKey["TIP|TIP-X"]).toMatchObject({ id: "h1", recommended_qty: 12 });
+  });
+
+  it("counts a row once even when two legacy split columns of one category name the part", async () => {
+    H.store = qtyStore([{ col_name: "CAP TIP-1" }, { col_name: "CAP TIP-2" }], [
+      { l_qty: 1, r_qty: 2, spare_values: { "CAP TIP-1": "CT-1", "CAP TIP-2": "CT-1" } },
+    ]);
+    const out = await run(recompute, { method: "POST", query: { id: "m3" } });
+    expect(out.body.recommended).toHaveLength(1);
+    expect(out.body.recommended[0]).toMatchObject({ description: "CAP TIP", part_no: "CT-1", installed_qty: 3 });
   });
 });

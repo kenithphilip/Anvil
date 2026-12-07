@@ -19,14 +19,13 @@
 //   (similar_part_no), never merged.
 //
 // ── Naming ──────────────────────────────────────────────────────────────
-// A group with one part number keeps its name (ADAPTER). A group with two or
-// more distinct part numbers is split into BASE-1, BASE-2 ... one column per
-// part number, for the whole matrix (one global mapping, not per row). Once a
-// group is split it stays split, so names stay stable. Existing members keep
-// their part number and suffix; a new part number gets the next unused suffix
-// (highest existing + 1). Order for NEW suffixes: original BOM order first
-// (first matrix row that has it, then its BOM line), then part number. Part
-// numbers found only in existing cells come after, in matrix row order.
+// ONE column per category (ADAPTER). A row whose BOM has several part numbers
+// for the category gets them CLUBBED in that one cell: de-duplicated and
+// newline-joined ("PN-1\nPN-2"), existing cell order first, then new BOM part
+// numbers in BOM order. The per-part-number split (BASE-1, BASE-2 ...) from
+// #595 was reverted at the owner's request (too many columns). Older matrices
+// can still hold split columns, so the BASE-n helpers below still recognise
+// them, and Auto-fill merges such a family back into one column.
 //
 // ── Missing / inconsistent data ─────────────────────────────────────────
 // A BOM line that matches a group by name but has no part number is never
@@ -190,26 +189,28 @@ export const orderColumns = (cols, isConsumableName) => {
 };
 
 // ── generation planner ───────────────────────────────────────────────────
-// planSpareColumns({ cols, rows, matchesByRow, makeId })
+// planSpareColumns({ cols, rows, matchesByRow })
 //   cols          current matrix columns [{ id, col_name, col_type, locked }]
 //   rows          current matrix rows [{ gun_no, values }] in matrix order
 //   matchesByRow  per row (same index): null when the gun's BOM did not load,
 //                 else { [groupKey]: [{ part_no, part_name, material, line }] }
 //                 where line is the BOM line index. Build it with
 //                 spareColumnGroups(cols) keys.
-//   makeId        () => id for a new column
-// Returns { cols, rows, filled, matchedGuns, emptyGuns, flags, splits }.
+// Returns { cols, rows, filled, matchedGuns, emptyGuns, flags, merges }.
+//   merges  [{ group, from: [merged-away column names], to: [kept name] }]
 //
-// Lossless: every part number already in a group's cells is re-homed into
-// its own column, never dropped. A group with any locked column is frozen
-// (no split, no fill), which extends "locked columns are skipped" to the
-// whole category.
-export const planSpareColumns = ({ cols, rows, matchesByRow, makeId } = {}) => {
+// Clubs every unlocked group into one column. Lossless: every part number in
+// a group's cells (plain or legacy split columns) is re-homed into the kept
+// column, never dropped. The kept column is the plain one when present, else
+// the first split column renamed to the category (same id). A group with any
+// locked column is frozen (no merge, no fill), which extends "locked columns
+// are skipped" to the whole category.
+export const planSpareColumns = ({ cols, rows, matchesByRow } = {}) => {
   const colList = Array.isArray(cols) ? cols.filter(Boolean) : [];
   const rowList = Array.isArray(rows) ? rows : [];
   const groups = spareColumnGroups(colList);
   const flags = [];
-  const splits = [];
+  const merges = [];
   let filled = 0;
   let emptyGuns = 0;
   const matchedRows = new Set();
@@ -233,31 +234,24 @@ export const planSpareColumns = ({ cols, rows, matchesByRow, makeId } = {}) => {
     }
   };
 
-  const usedNames = new Set(colList.map((c) => normGroupName(c.col_name)));
   const replanned = new Map();
 
   for (const g of groups) {
     if (g.locked) continue;
 
     // Universe: every part number the group has, from BOM matches and from
-    // the cells it already holds.
+    // the cells it already holds. Used for the review flags.
     const uni = new Map();
     const at = (pn) => {
       let u = uni.get(pn);
       if (!u) {
-        u = { pn, bom: null, cellRow: null, bomRows: new Set(), cellRows: new Set(), descs: new Map() };
+        u = { pn, descs: new Map() };
         uni.set(pn, u);
       }
       return u;
     };
     rowList.forEach((r, i) => {
-      for (const m of g.members) {
-        for (const pn of cellPartNos(work[i][m.col.col_name])) {
-          const u = at(pn);
-          u.cellRows.add(i);
-          if (u.cellRow == null) u.cellRow = i;
-        }
-      }
+      for (const m of g.members) for (const pn of cellPartNos(work[i][m.col.col_name])) at(pn);
       const items = (matchesByRow && matchesByRow[i] && matchesByRow[i][g.key]) || [];
       items.forEach((it, j) => {
         const line = it && Number.isFinite(it.line) ? it.line : j;
@@ -267,8 +261,6 @@ export const planSpareColumns = ({ cols, rows, matchesByRow, makeId } = {}) => {
           return;
         }
         const u = at(pn);
-        u.bomRows.add(i);
-        if (!u.bom || i < u.bom[0] || (i === u.bom[0] && line < u.bom[1])) u.bom = [i, line];
         const d = str(it && it.part_name).trim();
         if (d && !u.descs.has(normGroupName(d))) u.descs.set(normGroupName(d), d);
       });
@@ -288,63 +280,26 @@ export const planSpareColumns = ({ cols, rows, matchesByRow, makeId } = {}) => {
 
     const splitMembers = g.members.filter((m) => m.n != null).sort((a, b) => a.n - b.n);
     const plainMembers = g.members.filter((m) => m.n == null);
-
-    // One part number and never split: today's behaviour, unchanged.
-    if (!splitMembers.length && uni.size <= 1) {
-      const only = uni.size ? Array.from(uni.values())[0] : null;
-      if (only) only.bomRows.forEach((i) => plainMembers.forEach((m) => setCell(i, m.col.col_name, only.pn)));
-      continue;
-    }
-    // Nothing to place (no BOM data and empty cells): leave the columns alone
-    // rather than treat them as orphans.
-    if (!uni.size) continue;
-
-    // Split: existing members keep the part number they hold most (ties go to
-    // the earliest row); every other part number gets a new suffix.
-    const claim = new Map();
-    for (const m of splitMembers) {
-      const counts = new Map();
-      rowList.forEach((_, i) => {
-        for (const pn of cellPartNos(work[i][m.col.col_name])) counts.set(pn, (counts.get(pn) || 0) + 1);
-      });
-      let best = null;
-      let bestN = 0;
-      for (const [pn, n] of counts) if (!claim.has(pn) && n > bestN) { best = pn; bestN = n; }
-      if (best) claim.set(best, { col: m.col, n: m.n });
-    }
-    const rank = (u) => (u.bom ? [0, u.bom[0], u.bom[1]] : [1, u.cellRow == null ? Infinity : u.cellRow, 0]);
-    const unclaimed = Array.from(uni.values()).filter((u) => !claim.has(u.pn)).sort((a, b) => {
-      const x = rank(a);
-      const y = rank(b);
-      for (let k = 0; k < 3; k += 1) if (x[k] !== y[k]) return x[k] - y[k];
-      return a.pn < b.pn ? -1 : a.pn > b.pn ? 1 : 0;
-    });
-    let next = splitMembers.reduce((mx, m) => Math.max(mx, m.n), 0) + 1;
-    const created = [];
-    for (const u of unclaimed) {
-      let name = splitColumnName(g.name, next);
-      while (usedNames.has(normGroupName(name))) { next += 1; name = splitColumnName(g.name, next); }
-      usedNames.add(normGroupName(name));
-      const col = { id: typeof makeId === "function" ? makeId() : undefined, col_name: name, col_type: g.col_type || "spare", locked: false };
-      claim.set(u.pn, { col, n: next });
-      created.push(name);
-      next += 1;
-    }
-
-    const finals = Array.from(claim.entries()).map(([pn, c]) => ({ pn, col: c.col, n: c.n })).sort((a, b) => a.n - b.n);
-    const kept = new Set(finals.map((f) => f.col));
-    const removed = g.members.map((m) => m.col).filter((c) => !kept.has(c));
+    if (!uni.size && !splitMembers.length) continue; // nothing to place, nothing to merge
+    const target = plainMembers.length
+      ? plainMembers[0].col
+      : { ...splitMembers[0].col, col_name: str(g.name).trim() }; // keep the first split column's id
+    const members = [...plainMembers, ...splitMembers];
+    const removed = members.map((m) => m.col).filter((c) => c !== target);
     rowList.forEach((_, i) => {
-      for (const f of finals) {
-        const u = uni.get(f.pn);
-        setCell(i, f.col.col_name, (u.bomRows.has(i) || u.cellRows.has(i)) ? f.pn : "");
-      }
+      const pns = [];
+      const seen = new Set();
+      const add = (pn) => { if (pn && !seen.has(pn)) { seen.add(pn); pns.push(pn); } };
+      // Existing cells first (a re-run never reorders a cell), then new BOM part numbers in BOM order.
+      for (const m of members) for (const pn of cellPartNos(work[i][m.col.col_name])) add(pn);
+      const items = (matchesByRow && matchesByRow[i] && matchesByRow[i][g.key]) || [];
+      for (const it of items) add(normPartNo(it && it.part_no));
+      // Clear merged-away columns BEFORE writing the kept one, so a duplicate name can't wipe it.
       for (const c of removed) setCell(i, c.col_name, "");
+      setCell(i, target.col_name, pns.join("\n"));
     });
-    replanned.set(g.key, finals.map((f) => f.col));
-    if (created.length || removed.length) {
-      splits.push({ group: g.name, from: removed.map((c) => c.col_name), to: finals.map((f) => f.col.col_name), created });
-    }
+    replanned.set(g.key, [target]);
+    if (removed.length) merges.push({ group: g.name, from: removed.map((c) => c.col_name), to: [target.col_name] });
   }
 
   // Emit each replanned group at the position of its first column.
@@ -362,7 +317,7 @@ export const planSpareColumns = ({ cols, rows, matchesByRow, makeId } = {}) => {
   }
 
   const outRows = rowList.map((r, i) => (copied[i] ? { ...(r || {}), values: work[i] } : r));
-  return { cols: outCols, rows: outRows, filled, matchedGuns: matchedRows.size, emptyGuns, flags, splits };
+  return { cols: outCols, rows: outRows, filled, matchedGuns: matchedRows.size, emptyGuns, flags, merges };
 };
 
 // ── preview / export layout ──────────────────────────────────────────────
@@ -406,7 +361,28 @@ export const buildSheetLayout = ({ cols, rows, isConsumableName, attributes } = 
   };
 };
 
-const metaCell = (r, key) => (r && r[key] != null ? r[key] : "");
+// Guns one matrix row stands for. ONE entry mode per row, so nobody types the
+// same number in three columns: L-QTY and/or R-QTY filled -> L + R (QTY is
+// derived); both blank -> QTY; nothing -> 1. A typed QTY that disagrees with
+// L + R loses and is reported as a mismatch. Assumes L and R guns use the
+// same parts. Shared by the Recommended recompute, the worksheet and the export.
+const qtyNum = (v) => { if (v === "" || v == null) return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
+export const gunQty = (row) => {
+  const l = qtyNum(row && row.l_qty);
+  const r = qtyNum(row && row.r_qty);
+  const q = qtyNum(row && row.qty);
+  if (l != null || r != null) {
+    const qty = (l || 0) + (r || 0);
+    return { qty, mode: "handed", l: l || 0, r: r || 0, typed: q, mismatch: q != null && q !== qty };
+  }
+  if (q != null) return { qty: q, mode: "qty", l: null, r: null, typed: q, mismatch: false };
+  return { qty: 1, mode: "default", l: null, r: null, typed: null, mismatch: false };
+};
+
+const metaCell = (r, key) => {
+  if (key === "qty") { const g = gunQty(r); if (g.mode === "handed") return g.qty; } // export QTY = what the grid shows
+  return r && r[key] != null ? r[key] : "";
+};
 
 // Array-of-arrays: header row, header-metadata rows (PART NO., then any
 // selected BOM fields), then one row per gun. The metadata-row label sits in

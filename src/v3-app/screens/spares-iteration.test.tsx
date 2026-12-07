@@ -189,3 +189,51 @@ describe("Columns from BOM: Material", () => {
     expect(offered).not.toContain("ADAPTER");
   });
 });
+
+describe("gun quantity: one entry mode per row", () => {
+  it("derives QTY from L-QTY + R-QTY (read-only), flags a disagreeing typed QTY, and switches mode on L/R entry", async () => {
+    installBackend({
+      customers: { list: async () => [] },
+      spareMatrix: matrixFixture(
+        [{ id: "k1", col_name: "TIP", category: "consumable", locked: false }],
+        [
+          { id: "r1", gun_no: "GUN-A1", qty: 1, l_qty: 2, r_qty: 3, spare_values: { TIP: "TIP-1" } },
+          { id: "r2", gun_no: "GUN-B2", qty: 4, spare_values: { TIP: "TIP-1" } },
+        ],
+      ),
+      bom: { assetByCode: async () => ({ lines: [] }) },
+    });
+    const mod = await import("./spares");
+    const { container } = renderScreen(mod.default);
+    const field = (row: number, key: string) => {
+      const trs = Array.from(container.querySelectorAll("tbody tr")).filter((tr) => tr.querySelector("input[data-sm-field='qty']"));
+      return trs[row]?.querySelector(`input[data-sm-field='${key}']`) as HTMLInputElement;
+    };
+    await waitFor(() => !!field(1, "qty"));
+    // The screen's async loads re-set the draft just after first paint; an edit before that is wiped.
+    await new Promise((r) => setTimeout(r, 250));
+
+    const handed = field(0, "qty");
+    expect(handed.value).toBe("5");
+    expect(handed.readOnly).toBe(true);
+    expect(handed.getAttribute("data-sm-qty-mode")).toBe("handed");
+    expect(handed.title).toMatch(/QTY 1 was entered.*= 5/);
+
+    const typed = field(1, "qty");
+    expect(typed.value).toBe("4");
+    expect(typed.readOnly).toBe(false);
+    expect(typed.getAttribute("data-sm-qty-mode")).toBe("qty");
+
+    // fireEvent.change does not reach React for these cells in this harness; input does.
+    fireEvent.input(field(1, "l_qty"), { target: { value: "1" } });
+    await waitFor(() => field(1, "qty").readOnly);
+    expect(field(1, "qty").value).toBe("1");
+    expect(field(1, "qty").getAttribute("data-sm-qty-mode")).toBe("handed");
+
+    // The stored QTY was kept in sync, so clearing L-QTY leaves QTY at 1, editable again.
+    fireEvent.input(field(1, "l_qty"), { target: { value: "" } });
+    await waitFor(() => !field(1, "qty").readOnly);
+    expect(field(1, "qty").value).toBe("1");
+    expect(field(1, "qty").getAttribute("data-sm-qty-mode")).toBe("qty");
+  });
+});

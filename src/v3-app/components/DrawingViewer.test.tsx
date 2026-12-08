@@ -4,7 +4,7 @@
 
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { installBackend, installRbac } from "../test-utils";
 
 vi.mock("./PdfPagePreview", async () => {
@@ -46,7 +46,7 @@ beforeEach(() => {
   installBackend({
     spareMatrix: { drawings: {
       download: vi.fn(async () => ({ downloadUrl: "blob:x" })),
-      callouts: vi.fn(async () => ({ callouts: CALLOUTS })),
+      callouts: vi.fn(async () => ({ callouts: CALLOUTS, categories: { "P-100": ["TIP", "CAP"] } })),
       calloutsUpdate,
     } },
   });
@@ -111,5 +111,33 @@ describe("DrawingViewer (G-5)", () => {
     await waitFor(() => expect(screen.getByRole("link", { name: "P-200" })).toBeTruthy());
     expect(screen.queryByRole("button", { name: "confirm" })).toBeNull();
     expect(screen.queryByRole("button", { name: /draw a box/ })).toBeNull();
+  });
+});
+
+describe("DrawingViewer (G-6)", () => {
+  it("switches between the parts of one cell and lists the part's spare-matrix categories", async () => {
+    installRbac("sales_engineer");
+    render(<DrawingViewer drawing={drawing} partKey="P-100" partKeys={["P-100", "P-300"]} onClose={() => {}} />);
+    expect(await screen.findByText("In spare matrix: TIP, CAP")).toBeTruthy();
+    const group = screen.getByRole("group", { name: "Parts in this cell" });
+    fireEvent.click(within(group).getByRole("button", { name: "P-300" }));
+    await waitFor(() => expect(screen.getByRole("link", { name: "P-300" })).toBeTruthy());
+    expect(screen.queryByText(/In spare matrix/)).toBeNull();
+  });
+
+  it("Escape closes the viewer only, not a drawer under it", async () => {
+    installRbac("sales_engineer");
+    const onClose = vi.fn();
+    const under = vi.fn();
+    window.addEventListener("keydown", under);
+    try {
+      render(<DrawingViewer drawing={drawing} onClose={onClose} />);
+      await waitFor(() => expect(drawn().length).toBeGreaterThan(0));
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(under).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", under);
+    }
   });
 });

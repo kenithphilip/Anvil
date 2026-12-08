@@ -12,6 +12,8 @@ import { MATERIAL_HEADER_ALIASES } from "../../api/_lib/bom-format.js";
 import { lsGet, lsSet } from "../lib/storage-keys";
 import { GunDrawingsPanel } from "../components/GunDrawingsPanel";
 import { SparePartPicker } from "../components/SparePartPicker";
+import { PartDrawings } from "../components/PartDrawings";
+import { normPart as partKeyOf } from "../../api/_lib/line-compare.js";
 import { RBAC } from "../lib/rbac";
 import { buildBomNodes, isHierarchicalBom, collapsedAssemblies, visibleBomNodes } from "../lib/bom-tree";
 
@@ -307,6 +309,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
   const [showExport, setShowExport] = uM(false);
   const [showDrawings, setShowDrawings] = uM(false);
   const [pickCell, setPickCell] = uM<{ rowId: string; colName: string; gunNo: string } | null>(null);
+  // G-6: "Show on drawing" from the cell picker.
+  const [drawingFor, setDrawingFor] = uM<{ partNos: string[]; rowId: string } | null>(null);
   const [shareLink, setShareLink] = uM<string | null>(null);
   const [busyShare, setBusyShare] = uM(false);
   const [shareCopied, setShareCopied] = uM(false);
@@ -1100,8 +1104,10 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
           value={((draft.rows || []).find((r) => r.id === pickCell.rowId)?.values || {})[pickCell.colName] || ""}
           onApply={(v) => onCellChange(pickCell.rowId, pickCell.colName, v)}
           onClose={() => setPickCell(null)}
+          onShowOnDrawing={(parts) => setDrawingFor({ partNos: parts, rowId: pickCell.rowId })}
         />
       )}
+      {drawingFor && <PartDrawings partNos={drawingFor.partNos} rowId={drawingFor.rowId} onClose={() => setDrawingFor(null)} />}
 
       {/* Import preview */}
       {showImport && !recView && (
@@ -1577,6 +1583,24 @@ const GunBomDrawer = ({ gunNo, onClose }) => {
   const visible = useMemo(() => visibleBomNodes(nodes, collapsed), [nodes, collapsed]);
   const rows = isHierarchical ? visible : nodes;
 
+  // G-6: the parts this gun's indexed drawings show; those lines get a marker
+  // that opens the drawing on the part.
+  const [onDrawing, setOnDrawing] = useState<Set<string>>(new Set());
+  const [drawPart, setDrawPart] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setOnDrawing(new Set());
+    if (!asset?.id || !AnvilBackend?.spareMatrix?.drawings?.locate) return;
+    Promise.resolve(AnvilBackend.spareMatrix.drawings.locate({ bom_asset_id: asset.id }))
+      .then((r: any) => { if (live) setOnDrawing(new Set((r?.drawings || []).flatMap((d: any) => (d.callouts || []).map((c: any) => c.part_key)))); })
+      .catch(() => { /* no marker: the drawer still works without the index */ });
+    return () => { live = false; };
+  }, [asset?.id]);
+  const marker = (l: any) => (onDrawing.has(partKeyOf(l.part_no)) ? (
+    <button type="button" onClick={() => setDrawPart(String(l.part_no))} title="Show on drawing" aria-label={"Show " + l.part_no + " on drawing"}
+      style={{ border: "none", background: "none", cursor: "pointer", color: "var(--accent-2)", padding: "0 0 0 4px", fontSize: 11 }}>◎</button>
+  ) : null);
+
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 50, display: "flex", justifyContent: "center", alignItems: "center", padding: 20 }}>
       <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={"Gun BOM " + gunNo} style={{ width: "min(940px, 94vw)", maxHeight: "88vh", background: "var(--paper)", borderRadius: 12, boxShadow: "0 12px 40px rgba(0,0,0,0.28)", display: "flex", flexDirection: "column" }}>
@@ -1630,12 +1654,13 @@ const GunBomDrawer = ({ gunNo, onClose }) => {
                                       </button>
                                     ) : <span style={{ display: "inline-block", width: 14 }} />}
                                     <span style={{ fontWeight: n.hasChildren ? 600 : 400 }}>{val}</span>
+                                    {marker(l)}
                                   </span>
                                 </td>
                               );
                             }
                             return (
-                              <td key={f.k} className={f.num ? "r mono-sm" : "mono-sm"} style={f.wide ? { maxWidth: 240, whiteSpace: "normal" } : undefined}>{val}</td>
+                              <td key={f.k} className={f.num ? "r mono-sm" : "mono-sm"} style={f.wide ? { maxWidth: 240, whiteSpace: "normal" } : undefined}>{val}{f.k === "part_no" && marker(l)}</td>
                             );
                           })}
                         </tr>
@@ -1655,6 +1680,7 @@ const GunBomDrawer = ({ gunNo, onClose }) => {
                 </div>
               )}
               <GunDrawingsInline gunNo={gunNo} />
+              {drawPart && <PartDrawings partNos={[drawPart]} bomAssetId={asset?.id} onClose={() => setDrawPart(null)} />}
             </>
           )}
         </div>

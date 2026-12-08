@@ -12,7 +12,9 @@ import { parseParts, joinParts, normPart } from "../lib/spare-parts";
 export const SparePartPicker: React.FC<{
   gunNo: string; category: string; value: string;
   onApply: (v: string) => void; onClose: () => void;
-}> = ({ gunNo, category, value, onApply, onClose }) => {
+  /** G-6: open the gun's drawing on the selected parts. */
+  onShowOnDrawing?: (parts: string[]) => void;
+}> = ({ gunNo, category, value, onApply, onClose, onShowOnDrawing }) => {
   const data = useFetch(() => (AnvilBackend?.bom?.assetByCode ? AnvilBackend.bom.assetByCode(gunNo) : Promise.resolve(null)), [gunNo]);
   const lines: any[] = (data.data as any)?.lines || [];
   const bomSet = useMemo(() => new Set(lines.map((l) => normPart(l.part_no)).filter(Boolean)), [lines]);
@@ -96,6 +98,7 @@ export const SparePartPicker: React.FC<{
               onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addManual(); } }} style={{ flex: 1 }} />
             <Btn sm kind="ghost" onClick={addManual} disabled={!manual.trim()}>Add manual</Btn>
             <span style={{ width: 12 }} />
+            {onShowOnDrawing && <Btn sm kind="ghost" onClick={() => onShowOnDrawing(selected)} disabled={!selected.length}>Show on drawing</Btn>}
             <Btn sm kind="ghost" onClick={onClose}>Cancel</Btn>
             <Btn sm kind="primary" onClick={() => { onApply(joinParts(selected)); onClose(); }}>Apply</Btn>
           </div>

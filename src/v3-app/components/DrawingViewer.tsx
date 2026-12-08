@@ -11,6 +11,10 @@
 // adds needs_review ones, dashed. Review mode draws every callout, coloured
 // by link_status, and offers confirm, reject, change part, draw a box and
 // confirm all auto. Review actions need drawing.index.
+//
+// G-6: partKeys gives a switch between the parts of one spare-matrix cell, and
+// the side panel lists the spare-matrix categories that hold the selected part
+// for this gun (section 8.3).
 
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { Banner, Btn, Chip } from "../lib/primitives";
@@ -70,6 +74,8 @@ export interface DrawingViewerProps {
   review?: boolean;
   /** Open on this part (normPart key). */
   partKey?: string | null;
+  /** The parts of one spare-matrix cell: a switch when there are two or more. */
+  partKeys?: string[];
   onClose: () => void;
   /** After a review action, so the caller can reload the drawing's state. */
   onChanged?: () => void;
@@ -81,10 +87,11 @@ export const DrawingViewer: React.FC<DrawingViewerProps> = (props) => (
   </ReviewPaneSelectionProvider>
 );
 
-const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, partKey, onClose, onChanged }) => {
+const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, partKey, partKeys, onClose, onChanged }) => {
   const { selectedField, setSelectedField } = useReviewPaneSelection();
   const [url, setUrl] = useState<string | null>(null);
   const [callouts, setCallouts] = useState<Callout[]>([]);
+  const [categories, setCategories] = useState<Record<string, string[]>>({});
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showUnconfirmed, setShowUnconfirmed] = useState(false);
@@ -97,6 +104,7 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
   const loadCallouts = useCallback(async () => {
     const r = await AnvilBackend.spareMatrix.drawings.callouts(drawing.id);
     setCallouts(r?.callouts || []);
+    setCategories(r?.categories || {});
   }, [drawing.id]);
 
   useEffect(() => {
@@ -113,12 +121,15 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
   useEffect(() => { if (partKey) setSelectedField("part:" + partKey); }, [partKey, setSelectedField]);
 
   useEffect(() => {
+    // Capture phase, stopped here: Escape closes the viewer only, not the
+    // drawer or modal under it that also listens on window.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      e.stopPropagation();
       if (drawFor) setDrawFor(null); else onClose();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [drawFor, onClose]);
 
   const shown = useMemo(() => visibleCallouts(callouts, review, showUnconfirmed), [callouts, review, showUnconfirmed]);
@@ -188,6 +199,15 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
         </div>
         {err && <Banner kind="bad">{err}</Banner>}
         {drawFor && <Banner kind="info">Drag on the drawing to place a box for {drawFor.part_no}. Press Escape to stop.</Banner>}
+        {partKeys && partKeys.length > 1 && (
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 10 }} role="group" aria-label="Parts in this cell">
+            {partKeys.map((k) => (
+              <Btn key={k} sm kind={selectedField === "part:" + k ? "primary" : "ghost"} onClick={() => setSelectedField("part:" + k)}>
+                {callouts.find((c) => c.part_key === k && c.part_no)?.part_no || k}
+              </Btn>
+            ))}
+          </div>
+        )}
         {!review && (
           <label className="mono-sm" style={{ display: "flex", gap: 6, alignItems: "center", margin: "10px 0" }}>
             <input type="checkbox" checked={showUnconfirmed} onChange={(e) => setShowUnconfirmed(e.target.checked)} />
@@ -201,6 +221,9 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
               <div style={{ marginBottom: 8 }}>
                 <div className="h3"><a href={"#/items?q=" + encodeURIComponent(part.part_no || "")}>{part.part_no}</a></div>
                 <div className="mono-sm" style={{ opacity: 0.75 }}>{part.description || ""}{part.qty != null ? ` · qty ${part.qty}` : ""}</div>
+                {(categories[part.part_key || ""] || []).length > 0 && (
+                  <div className="mono-sm" style={{ marginTop: 2 }}>In spare matrix: {categories[part.part_key || ""].join(", ")}</div>
+                )}
               </div>
             )}
             {selected.map((c) => (

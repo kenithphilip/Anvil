@@ -64,21 +64,16 @@ describe("Bet 1 :: model defaults", () => {
     }
   });
 
-  it("Mistral OCR default model is mistral-ocr-3 with batch flag", async () => {
-    const saved = process.env.MISTRAL_OCR_MODEL;
-    delete process.env.MISTRAL_OCR_MODEL;
-    try {
-      const src = (await import("node:fs"))
-        .readFileSync(
-          (await import("node:path")).resolve(process.cwd(), "src/api/_lib/mistral.js"),
-          "utf8",
-        );
-      expect(src).toMatch(/DEFAULT_OCR_MODEL\s*=\s*"mistral-ocr-3"/);
-      expect(src).toMatch(/BATCH_OCR_URL\s*=\s*"https:\/\/api\.mistral\.ai\/v1\/ocr\/batch"/);
-      expect(src).toMatch(/useBatch\s*=\s*opts\?\.batch\s*===\s*true/);
-    } finally {
-      if (saved) process.env.MISTRAL_OCR_MODEL = saved;
-    }
+  // The OCR 3 model and the /v1/ocr/batch URL were dropped: neither is in
+  // Mistral's docs. The request body is pinned in api-drawing-ocr.test.js
+  // and api-docai-ocr-layer.test.js.
+  it("Mistral OCR calls no /v1/ocr/batch endpoint", async () => {
+    const src = (await import("node:fs"))
+      .readFileSync(
+        (await import("node:path")).resolve(process.cwd(), "src/api/_lib/mistral.js"),
+        "utf8",
+      );
+    expect(src).not.toMatch(/"https:\/\/api\.mistral\.ai\/v1\/ocr\/batch"/);
   });
 });
 

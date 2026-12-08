@@ -7,8 +7,62 @@
 //   - threshold table is exported
 //   - extractOcrLayer fail-soft on empty bytes / OCR throw
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
+
+const H = vi.hoisted(() => ({ calls: [], status: 200, resp: null }));
+vi.mock("../api/_lib/safe-fetch.js", () => ({
+  safeFetch: async (url, init) => {
+    H.calls.push({ url, body: JSON.parse(init.body) });
+    return { status: H.status, headers: { get: () => null }, text: async () => JSON.stringify(H.resp) };
+  },
+}));
+
 import { extractOcrLayer, OCR_LAYER_THRESHOLDS, __test__ } from "../api/_lib/docai/ocr_layer.js";
+
+// The PO pipeline's L2 call, as run.js getOrExtractOcrLayer makes it.
+describe("ocr_layer / Mistral request from the PO pipeline", () => {
+  afterEach(() => { vi.unstubAllEnvs(); H.calls = []; H.status = 200; });
+  const pdf = Buffer.from("%PDF-1.4 scanned");
+  const line = "Item 10  Bracket assembly  Qty 4  Rate 120.00";
+
+  it("sends the documented block request on the realtime endpoint and keeps the layer shape", async () => {
+    vi.stubEnv("MISTRAL_API_KEY", "test-key");
+    H.resp = {
+      model: "mistral-ocr-4-1",
+      pages: [{
+        index: 0, markdown: line, dimensions: { dpi: 200, width: 1700, height: 2200 },
+        blocks: [{ type: "text", content: line, top_left_x: 100, top_left_y: 400, bottom_right_x: 1500, bottom_right_y: 440,
+          confidence_scores: { average_content_confidence_score: 0.97 } }],
+      }],
+    };
+    const out = await extractOcrLayer({ buffer: pdf, filename: "po.pdf", mimeType: "application/pdf", opts: { settings: {} } });
+    expect(H.calls).toHaveLength(1);
+    expect(H.calls[0].url).toBe("https://api.mistral.ai/v1/ocr");
+    expect(H.calls[0].body).toEqual({
+      model: "mistral-ocr-latest",
+      document: { type: "document_url", document_url: "data:application/pdf;base64," + pdf.toString("base64") },
+      include_image_base64: false,
+      include_blocks: true,
+      confidence_scores_granularity: "block",
+    });
+    expect(out).toMatchObject({
+      ok: true, status: "ok", page_count: 1, char_count: line.length, body_text: line,
+      bbox_count: 1, provider: "mistral", provider_model: "mistral-ocr-4-1", error: null,
+      page_breakdown: [{ page: 1, blocks: 1, chars: line.length, has_text: true, confidence: 0.97 }],
+    });
+    expect(out.raw_pages[0]).toMatchObject({ width: 1700, height: 2200 });
+    expect(out.raw_pages[0].blocks[0].bbox).toEqual([100, 400, 1500, 440]);
+  });
+
+  it("fails with Mistral's reason when the request is rejected", async () => {
+    vi.stubEnv("MISTRAL_API_KEY", "test-key");
+    H.status = 422;
+    H.resp = { object: "error", message: "invalid document", type: "invalid_request_error" };
+    const out = await extractOcrLayer({ buffer: pdf, filename: "po.pdf", mimeType: "application/pdf", opts: {} });
+    expect(out).toMatchObject({ ok: false, status: "failed", body_text: null });
+    expect(out.error).toMatch(/HTTP 422.*invalid document/);
+  });
+});
 
 describe("ocr_layer / blocksToText", () => {
   it("orders blocks top-to-bottom then left-to-right by bbox", () => {

@@ -227,13 +227,9 @@ const getOrExtractOcrLayer = async ({ svc, tenantId, documentId, bytes, mime, fi
       if (r?.data) return { layer: rowToLayer(r.data, "ocr"), cached: true };
     }
   } catch (_e) { /* fall through */ }
-  // Bet 1: route through the Mistral OCR 3 batch endpoint when the
-  // tenant opted in (default true). 50% cheaper at the cost of
-  // batched (non-realtime) responses; for SO intake, the user is
-  // already waiting on multi-second extraction so the latency
-  // delta is invisible.
+  // docai_mistral_ocr_batch is not read: Mistral has no synchronous batch
+  // OCR endpoint, so every call is realtime (see mistral.js).
   const ocrOpts = {
-    batch: settings?.docai_mistral_ocr_batch !== false,
     settings,   // #210: lets the Mistral client read the per-tenant OCR key
   };
   const layer = await extractOcrLayer({ buffer: bytes, filename, mimeType: mime, opts: ocrOpts });

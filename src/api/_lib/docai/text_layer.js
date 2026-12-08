@@ -363,3 +363,105 @@ export const extractTextBlocks = async ({ bytes, maxPages = GEOM_MAX_PAGES } = {
 
   return rawPages.length ? { raw_pages: rawPages, source: "text_layer" } : null;
 };
+
+// ───────────────────────────────────────────────────────────────────────────
+// Text-layer ITEMS, for balloon detection on drawings (G-2, docs PR #647).
+//
+// extractTextBlocks above is wrong for a drawing in two ways: it merges a
+// whole baseline into one box (balloons left and right at one height become
+// one box), and it flips y with the ROTATED page height while it reads x/y
+// from the UNROTATED text transform (a page stored with /Rotate 90 or 270
+// gets boxes in the wrong place). The PO evidence path still uses it, so it
+// stays as it is. This keeps one box per text item and maps each one through
+// the page viewport, so the box lands where a viewer draws the glyphs.
+//
+//   { raw_pages: [{ index, width, height, rotation,
+//                   items: [{ text, bbox: [x0, y0, x1, y1], height }] }],
+//     source: "text_layer_items" }
+//
+// index is 0-based; a page with no text has no entry. width/height are the
+// viewport size at scale 1 with the page rotation applied. bbox is top-left
+// origin in those units. height is the glyph height (the box side across the
+// text direction).
+// ───────────────────────────────────────────────────────────────────────────
+
+const ITEMS_MAX_PAGES = 40;
+const ITEMS_MAX_PER_PAGE = 5000;
+
+// [x, y] through a pdf.js 6-number matrix [a, b, c, d, e, f].
+const applyMatrix = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+
+// item.transform maps glyph space (font size folded in) to user space;
+// item.width runs along the text direction and item.height across it, both in
+// user units. All four corners go through the viewport matrix, so a run that
+// the page rotation or the text matrix turns still gets a correct
+// axis-aligned box.
+// shortcut: a vertical (top-to-bottom) CJK font gets a box along the run's x
+// axis; handle font.vertical if such a drawing shows up.
+const itemBox = (it, vt) => {
+  const t = it.transform;
+  if (!Array.isArray(t) || t.length < 6) return null;
+  const [a, b, c, d, e, f] = t.map(Number);
+  const sx = Math.hypot(a, b);
+  const sy = Math.hypot(c, d);
+  if (!(sx > 0) || !(sy > 0)) return null;
+  const w = Math.max(0, Number(it.width) || 0);
+  const h = Number(it.height) > 0 ? Number(it.height) : sy;
+  const ux = (a / sx) * w, uy = (b / sx) * w;   // along the run
+  const vx = (c / sy) * h, vy = (d / sy) * h;   // across it
+  const pts = [[e, f], [e + ux, f + uy], [e + vx, f + vy], [e + ux + vx, f + uy + vy]]
+    .map(([x, y]) => applyMatrix(vt, x, y));
+  if (!pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))) return null;
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return {
+    bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+    height: Math.hypot(pts[2][0] - pts[0][0], pts[2][1] - pts[0][1]),
+  };
+};
+
+// Public: per-page item boxes for a digital PDF, or null for non-PDF bytes, a
+// missing unpdf, or no text. Never throws.
+export const extractTextItems = async ({ bytes, maxPages = ITEMS_MAX_PAGES } = {}) => {
+  if (!bytes || !bytes.length || !isPdfBytes(bytes)) return null;
+  const unpdf = await loadUnpdf();
+  if (!unpdf?.getDocumentProxy) return null;
+
+  let doc;
+  try {
+    doc = await unpdf.getDocumentProxy(toUint8(bytes));
+  } catch (_e) {
+    return null;
+  }
+
+  const rawPages = [];
+  const pageCap = Math.min(Number(maxPages) || ITEMS_MAX_PAGES, ITEMS_MAX_PAGES);
+  const total = Math.min(Number(doc?.numPages) || 0, pageCap);
+  try {
+    for (let i = 1; i <= total; i++) {
+      try {
+        const page = await doc.getPage(i);
+        const viewport = page.getViewport({ scale: 1 });
+        const width = Number(viewport?.width) || 0;
+        const height = Number(viewport?.height) || 0;
+        const vt = viewport?.transform;
+        if (!(width > 0) || !(height > 0) || !Array.isArray(vt) || vt.length < 6) continue;
+        const content = await page.getTextContent();
+        const items = [];
+        for (const it of content?.items || []) {
+          if (items.length >= ITEMS_MAX_PER_PAGE) break;
+          const text = typeof it?.str === "string" ? it.str.trim() : "";
+          if (!text) continue;
+          const box = itemBox(it, vt);
+          if (box) items.push({ text, ...box });
+        }
+        const rotation = (((Number(viewport.rotation) || 0) % 360) + 360) % 360;
+        if (items.length) rawPages.push({ index: i - 1, width, height, rotation, items });
+      } catch (_e) { /* skip the page; the other pages still index */ }
+    }
+  } finally {
+    try { await doc?.destroy?.(); } catch (_e) { /* best effort */ }
+  }
+
+  return rawPages.length ? { raw_pages: rawPages, source: "text_layer_items" } : null;
+};

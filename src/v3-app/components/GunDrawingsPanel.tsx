@@ -6,7 +6,9 @@
 // Mounts as a right-side drawer over the Spare Matrix worksheet. Files upload
 // straight to storage (documents.upload → signed URL), then the batch is
 // filename-matched to guns server-side (spareMatrix.drawings.stage); the
-// operator fixes any flagged rows and commits.
+// operator fixes any flagged rows and commits. Each committed PDF is then
+// indexed, one request per file (G-4): its parts list and balloons are read
+// and linked to the gun's parts.
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Banner, Btn, Card, Chip } from "../lib/primitives";
@@ -25,6 +27,17 @@ const STATUS_CHIP: Record<string, "good" | "warn" | "bad" | "info"> = {
   ambiguous: "warn", unmatched: "warn", duplicate: "warn", wrong_type: "bad",
 };
 const CLEAN = new Set(["matched", "matched_suffix", "resolved", "new_revision"]);
+const INDEX_CHIP: Record<string, "good" | "warn" | "bad" | "ghost"> = {
+  indexed: "good", needs_review: "warn", failed: "bad", unsupported: "ghost", not_indexed: "ghost",
+};
+const indexLabel = (d: any) => {
+  const det = d.index_detail || {};
+  if (d.index_status === "needs_review") return "review" + (det.counts?.needs_review ? ` (${det.counts.needs_review})` : "") + (det.reasons?.length ? " · " + det.reasons.join(", ") : "");
+  if (d.index_status === "unsupported") return det.reason === "needs_ocr" ? "needs OCR (later)" : String(det.reason || "not indexed").replace(/_/g, " ");
+  if (d.index_status === "failed") return "index failed";
+  return String(d.index_status || "").replace(/_/g, " ");
+};
+const indexable = (d: any) => d.status === "committed" && d.format === "pdf" && d.kind !== "drawing_3d";
 
 const MIME: Record<string, string> = {
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
@@ -61,12 +74,14 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const [msg, setMsg] = useState<string | null>(null);
   const [linkGun, setLinkGun] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
+  const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
 
-  const load = async () => {
+  const load = async (): Promise<any[]> => {
     try {
       const r = await AnvilBackend.spareMatrix.drawings.list({ matrix_id: matrixId });
       setRows(r?.drawings || []);
-    } catch (e: any) { setErr(e?.message || String(e)); }
+      return r?.drawings || [];
+    } catch (e: any) { setErr(e?.message || String(e)); return []; }
   };
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [matrixId]);
   useEffect(() => {
@@ -79,6 +94,8 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const committed = rows.filter((r) => r.status === "committed");
   const needsReview = staged.filter((r) => !CLEAN.has(r.match_status));
   const canDownload = canDo("drawing.download");   // data-download control
+  const canIndex = canDo("drawing.index");          // index + title-block read (GD-4)
+  const unclear = staged.filter((r) => (r.match_status === "unmatched" || r.match_status === "ambiguous") && r.format === "pdf");
   const activeKind = KINDS.find((k) => k.id === kind)!;
 
   const onFiles = async (files: FileList | null) => {
@@ -118,14 +135,57 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
     finally { setBusy(false); }
   };
 
+  // One request per file (the API allows 60 s each). A file uploaded before
+  // scanning was switched on is scanned once, then indexed.
+  const indexOne = async (d: any, mode: "full" | "identify") => {
+    try { return await AnvilBackend.spareMatrix.drawings.index({ id: d.id, mode }); }
+    catch (e: any) {
+      if (e?.body?.error?.code !== "DOCUMENT_NOT_SCANNED" || !d.document_id) throw e;
+      await AnvilBackend.documents.scan(d.document_id);
+      return AnvilBackend.spareMatrix.drawings.index({ id: d.id, mode });
+    }
+  };
+  const runEach = async (ds: any[], mode: "full" | "identify", label: string) => {
+    const problems: string[] = [];
+    let found = 0;
+    for (let i = 0; i < ds.length; i++) {
+      setProgress({ done: i, total: ds.length, label });
+      try { const r = await indexOne(ds[i], mode); if (r?.found?.length) found++; }
+      catch (e: any) { problems.push(`${ds[i].original_filename || ds[i].id}: ${e?.message || e}`); }
+    }
+    setProgress(null);
+    if (problems.length) setErr(problems.join(" · "));
+    return found;
+  };
+
   const commit = async () => {
     setBusy(true); setErr(null);
     try {
       const r = await AnvilBackend.spareMatrix.drawings.commit({ matrix_id: matrixId });
       setMsg(`Committed ${r.committed?.length || 0}, skipped ${r.skipped?.length || 0}.`);
-      await load();
+      const fresh = await load();
+      // GD-8: index right after commit. Before migration 275 there is no
+      // index_status, so nothing qualifies.
+      const ids = new Set(r.committed || []);
+      const todo = canIndex ? fresh.filter((d) => ids.has(d.id) && indexable(d) && d.index_status === "not_indexed") : [];
+      if (todo.length) { await runEach(todo, "full", "Indexing"); await load(); }
     } catch (e: any) { setErr(e?.message || String(e)); }
     finally { setBusy(false); }
+  };
+
+  const reindex = async (d: any) => {
+    setBusy(true); setErr(null);
+    try { await runEach([d], "full", "Indexing"); await load(); }
+    finally { setBusy(false); }
+  };
+
+  const readTitleBlocks = async () => {
+    setBusy(true); setErr(null); setMsg(null);
+    try {
+      const found = await runEach(unclear, "identify", "Reading title blocks");
+      setMsg(`Title blocks: a gun was found for ${found} of ${unclear.length} file(s).`);
+      await load();
+    } finally { setBusy(false); }
   };
 
   const byGun = useMemo(() => {
@@ -146,6 +206,12 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
         </div>
         {err && <Banner kind="bad">{err}</Banner>}
         {msg && <Banner kind="info">{msg}</Banner>}
+        {progress && (
+          <div role="status" aria-live="polite" className="mono-sm" style={{ margin: "8px 0" }}>
+            {progress.label} {progress.done + 1} of {progress.total}…
+            <progress value={progress.done} max={progress.total} style={{ width: "100%", display: "block", marginTop: 4 }} />
+          </div>
+        )}
 
         <Card title="Bulk upload">
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -203,6 +269,10 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
               </div>
               <div style={{ marginTop: 10 }}>
                 <Btn sm kind="primary" disabled={busy} onClick={commit}>{Icon.check} Commit reviewed</Btn>
+                {canIndex && unclear.length > 0 && (
+                  <Btn sm kind="ghost" disabled={busy} title="Search each PDF's text for this matrix's gun numbers"
+                    onClick={readTitleBlocks}>Read title blocks ({unclear.length})</Btn>
+                )}
               </div>
             </>
           )}
@@ -239,6 +309,13 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
                       </button>
                     );
                 })}
+                {ds.filter((d) => indexable(d) && d.index_status).map((d) => (
+                  <span key={d.id + "-ix"} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}
+                    title={d.index_detail?.message || d.index_detail?.reason || ""}>
+                    <Chip k={INDEX_CHIP[d.index_status] || "ghost"}>{KIND_LABEL[d.kind]} {indexLabel(d)}</Chip>
+                    {canIndex && <Btn sm kind="ghost" disabled={busy} onClick={() => reindex(d)}>{d.index_status === "not_indexed" ? "index" : "re-index"}</Btn>}
+                  </span>
+                ))}
               </div>
             ))}
         </Card>

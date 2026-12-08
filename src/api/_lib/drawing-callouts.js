@@ -11,6 +11,7 @@
 
 import { normPart, pick, num } from "./line-compare.js";
 import { resolveReplacement } from "./part-supersession.js";
+import { normGun } from "./gun-drawing-match.js";
 
 const MAX_LABEL_LEN = 4;
 const HEIGHT_TOLERANCE = 0.25;
@@ -186,3 +187,88 @@ export const linkCallouts = ({ callouts = [], partsListRows = [], bomLines = [],
 // Section 5.5: one file used by two guns. Link the same callouts against each
 // gun's BOM, then keep the lower match score per row (rows align by index).
 export const lowerScoreWins = (a, b) => (b && b.match_score < a.match_score ? b : a);
+
+// ---- G-4: geometry for the index route (sections 3.3, 4.2 c) ----
+
+const unionBox = (bs) => [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...bs.map((b) => Number(b[i]))));
+const itemH = (it) => Number(it.height) || Math.abs(it.bbox[3] - it.bbox[1]);
+const cyOf = (b) => (Number(b[1]) + Number(b[3])) / 2;
+
+// G-2 items joined into line blocks for stampEvidenceOnLines: the same
+// baseline (centres within half a glyph height), and a gap to the next item
+// of at most 3 glyph heights, so a balloon far off on the row's baseline
+// stays out of the row (SF-2).
+export const lineBlocks = (page, gapFactor = 3) => {
+  const lines = [];
+  const items = (page?.items || []).filter((it) => Array.isArray(it?.bbox) && String(it.text ?? "").trim())
+    .slice().sort((a, b) => a.bbox[0] - b.bbox[0]);
+  for (const it of items) {
+    const b = it.bbox.map(Number);
+    const h = itemH(it);
+    const ln = lines.find((l) => {
+      const H = Math.max(h, l.h);
+      return Math.abs(l.cy - cyOf(b)) <= H / 2 && b[0] - l.bbox[2] <= gapFactor * H;
+    });
+    if (ln) { ln.text += " " + String(it.text).trim(); ln.bbox = unionBox([ln.bbox, b]); ln.h = Math.max(ln.h, h); }
+    else lines.push({ text: String(it.text).trim(), bbox: b, cy: cyOf(b), h });
+  }
+  return lines.map(({ text, bbox }) => ({ text, bbox }));
+};
+
+// Grow each row's matched block (its _evidence) to the whole table row, so
+// the parts-list area of 4.3 also covers the ITEM column, which holds every
+// balloon number. A table column is an x span that items on the other rows'
+// baselines share; text on a row's baseline outside every column (a balloon,
+// a note) is left out. With 3 or more rows on a page, a row whose baseline
+// shares no column with the others is a stray match and loses its box.
+// shortcut: two tables side by side share baselines, so a row box spans both; fine for exclusion, wide for the G-5 highlight.
+export const growRowsToTable = (rows, pages) => {
+  for (const p of pages || []) {
+    const pageNo = Number(p?.index) + 1;
+    const located = (rows || []).filter((r) => Number(r?._evidence?.page) === pageNo && Array.isArray(r._evidence.bbox));
+    if (!located.length) continue;
+    const items = (p.items || []).filter((it) => Array.isArray(it?.bbox));
+    const onRow = located.map((r) => {
+      const [, y0, , y1] = r._evidence.bbox.map(Number);
+      return items.filter((it) => cyOf(it.bbox) >= y0 && cyOf(it.bbox) <= y1);
+    });
+    const need = Math.max(1, Math.ceil((located.length - 1) / 2));
+    const overlapX = (a, b) => a.bbox[0] <= b.bbox[2] && b.bbox[0] <= a.bbox[2];
+    located.forEach((r, i) => {
+      const kept = onRow[i].filter((it) => onRow.filter((o, j) => j !== i && o.some((x) => overlapX(it, x))).length >= need);
+      if (kept.length) r._evidence = { page: pageNo, bbox: unionBox(kept.map((it) => it.bbox)), source: "table_row" };
+      else if (located.length >= 3) delete r._evidence;
+    });
+  }
+  return rows;
+};
+
+// Section 3.2 signal 2: the guns each page's text names, on whole tokens.
+// candidates: [{ gun_no, codes: [gun_no, asset_code, drawing_no, ...] }].
+// shortcut: codes under 3 characters are skipped (too many false hits); a code split across two text items is missed.
+export const gunsNamedOnPages = (pages, candidates) => {
+  const isWord = (ch) => /[A-Z0-9]/.test(ch || "");
+  const hasToken = (text, code) => {
+    const k = normGun(code);
+    if (k.length < 3) return false;
+    for (let i = text.indexOf(k); i >= 0; i = text.indexOf(k, i + 1)) {
+      if (!isWord(text[i - 1]) && !isWord(text[i + k.length])) return true;
+    }
+    return false;
+  };
+  return (pages || []).map((p) => {
+    const text = normGun((p?.items || []).map((it) => it.text).join(" "));
+    return [...new Set((candidates || []).filter((c) => (c.codes || []).some((k) => hasToken(text, k))).map((c) => c.gun_no))];
+  });
+};
+
+// Sections 3.3 and 3.4 at index time. multi_gun: two pages each name one,
+// different, gun (a book of drawings, GD-6). gun_mismatch: the drawing names
+// guns of this matrix but never its own. Otherwise null.
+export const gunCheck = (perPage, gunNo, alsoNamed = []) => {
+  const singles = [...new Set((perPage || []).filter((g) => g.length === 1).map((g) => g[0]))];
+  if (singles.length > 1) return { reason: "multi_gun", guns: singles };
+  const named = [...new Set([...(perPage || []).flat(), ...alsoNamed])];
+  if (named.length && !named.some((g) => normGun(g) === normGun(gunNo))) return { reason: "gun_mismatch", guns: named };
+  return null;
+};

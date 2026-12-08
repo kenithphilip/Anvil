@@ -1661,6 +1661,10 @@
       // Download-controlled fetch of one drawing (gun_drawings.id) -> signed URL
       // or external link. Server-gated by the `drawing.download` action.
       download: async (id) => apiFetch("/api/spare_matrix/drawings/download?id=" + encodeURIComponent(id)),
+      // G-4: index one committed drawing ({ id, reread? }), or read the title
+      // blocks of a staged file with no clear gun ({ id, mode: "identify" }).
+      index: async (payload) => apiFetch("/api/spare_matrix/drawings/index", { method: "POST", body: payload || {} }),
+      callouts: async (drawingId) => apiFetch("/api/spare_matrix/drawings/callouts?drawing_id=" + encodeURIComponent(drawingId)),
     },
   };
 

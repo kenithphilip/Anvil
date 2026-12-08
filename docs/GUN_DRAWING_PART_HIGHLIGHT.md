@@ -195,7 +195,7 @@ page 1 (G-7).
 
 | Case | Today | Change |
 |---|---|---|
-| Same bytes as a file already on any gun | a second `documents` row is avoided by the hash; the gun row still stages | Stage marks it `duplicate`, reason `same_file`. Nothing to do; discard. |
+| Same bytes as the committed file of the same gun and kind | a second `documents` row is avoided by the hash; the gun row stages as `duplicate` | `duplicate`, reason `same_file`. Discard only; there is nothing to replace. The same file on a different gun is allowed (one drawing for two guns, 5.5). |
 | Same gun, a committed file exists, new bytes | `duplicate`, left staged (`commit.js:54-58`) | The review row offers two buttons: **Replace (new revision)** and **Discard**. Replace sets `match_status = 'new_revision'`. |
 | Two files for one gun in one batch | `duplicate` (`gun-drawing-match.js:109-124`) | unchanged |
 | One file holds several guns | not detected | The text scan or the index finds more than one gun's title block: `ambiguous` (at stage) or `needs_review` (at index), reason `multi_gun`. GD-6. |
@@ -422,7 +422,9 @@ update gun_drawings set format = 'dxf'
 
 The constraint names are the Postgres defaults for the inline checks in
 `197:27-45`. G-1 must confirm them on the live database before it applies.
-`bom_asset_id` is copied from `spare_matrix_rows.bom_asset_id` at commit, so
+Until 275 is applied, stage keeps a batch working: DXF stores as `dwg` and an
+image stages as `wrong_type`. Replace and supersede refuse with a clear
+message. `bom_asset_id` is copied from `spare_matrix_rows.bom_asset_id` at commit, so
 the item master can find a drawing without going through a matrix.
 
 ### 6.2 Migration 276: `drawing_callouts` (new)

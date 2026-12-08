@@ -274,7 +274,9 @@ The detector (G-3, pure) keeps an item as a balloon candidate when all hold:
   so the detector never invents a label.
 - It is short (at most 4 characters).
 - It is outside the parts-list area (the union of the row boxes from step c,
-  plus a margin) and outside the title block area.
+  plus a margin) and outside the title block area. G-4 (#651) does not
+  locate the title block yet, so a sheet or revision number that equals a
+  balloon label can show as a balloon. G-11's circle check removes it.
 - Its glyph height is within 25 % of the most common candidate height on the
   page. Balloon text usually has one size. Dimension text often has another.
 

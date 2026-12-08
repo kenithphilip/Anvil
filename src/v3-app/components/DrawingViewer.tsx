@@ -15,6 +15,9 @@
 // G-6: partKeys gives a switch between the parts of one spare-matrix cell, and
 // the side panel lists the spare-matrix categories that hold the selected part
 // for this gun (section 8.3).
+//
+// G-9: RevisionNotes shows "Revision B, replaces A", the parts that changed,
+// and the drawing revision against the BOM revision (section 7).
 
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { Banner, Btn, Chip } from "../lib/primitives";
@@ -24,6 +27,7 @@ import { ReviewPaneSelectionProvider, useReviewPaneSelection } from "./ReviewPan
 import { PdfErrorBoundary } from "./ReviewPane";
 import { BboxOverlay } from "./BboxOverlay";
 import type { DrawnBox, EvidenceBbox } from "./PdfPagePreview";
+import { RevisionNotes, type RevisionInfo } from "./DrawingRevisionNotes";
 
 const PdfPagePreview = lazy(() => import("./PdfPagePreview"));
 
@@ -93,6 +97,7 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
   const [url, setUrl] = useState<string | null>(null);
   const [callouts, setCallouts] = useState<Callout[]>([]);
   const [categories, setCategories] = useState<Record<string, string[]>>({});
+  const [revision, setRevision] = useState<RevisionInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showUnconfirmed, setShowUnconfirmed] = useState(false);
@@ -106,6 +111,7 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
     const r = await AnvilBackend.spareMatrix.drawings.callouts(drawing.id);
     setCallouts(r?.callouts || []);
     setCategories(r?.categories || {});
+    setRevision(r?.revision || null);
   }, [drawing.id]);
 
   useEffect(() => {
@@ -204,6 +210,7 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
           <Btn sm kind="ghost" onClick={onClose}>close</Btn>
         </div>
         {err && <Banner kind="bad">{err}</Banner>}
+        <RevisionNotes info={revision} />
         {drawFor && <Banner kind="info">Drag on the drawing to place a box for {drawFor.part_no}. Press Escape to stop.</Banner>}
         {partKeys && partKeys.length > 1 && (
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 10 }} role="group" aria-label="Parts in this cell">

@@ -48,7 +48,8 @@ import { chunkedExtract } from "./chunked-extract.js";
 import { profileDocument } from "./toc-profiler.js";
 import { probePdfPageCount } from "./pdf-chunker.js";
 import { extractTextLayer, extractTextBlocks, contentHash } from "./text_layer.js";
-import { extractOcrLayer } from "./ocr_layer.js";
+import { extractOcrLayer, failedOcrLayer } from "./ocr_layer.js";
+import { allowedToCall, recordCall, mistralOcrCostUsd } from "../cost_guard.js";
 import { applyTemplate, buildTemplate } from "./templates.js";
 import { createRunCostAccumulator } from "./run-cost.js";
 import { buildCustomerHints } from "./customer-hints.js";
@@ -212,27 +213,33 @@ const getOrExtractTextLayer = async ({ svc, tenantId, documentId, bytes, mime })
   return { layer, cached: false, hash };
 };
 
-const getOrExtractOcrLayer = async ({ svc, tenantId, documentId, bytes, mime, filename, hash, settings }) => {
+// A cached failed OCR is not reused: that document is OCR'd again, behind the
+// tenant's mistral_ocr daily budget.
+const usableOcrRow = (row) => row && row.ocr_status !== "failed";
+// Exported for tests.
+export const getOrExtractOcrLayer = async ({ svc, tenantId, documentId, bytes, mime, filename, hash, settings }) => {
   if (!bytes) return { layer: null, cached: false };
   try {
     if (documentId && isUuid(documentId)) {
       const r = await svc.from("extraction_ocr_layer")
         .select("*").eq("tenant_id", tenantId).eq("document_id", documentId).maybeSingle();
-      if (r?.data) return { layer: rowToLayer(r.data, "ocr"), cached: true };
+      if (usableOcrRow(r?.data)) return { layer: rowToLayer(r.data, "ocr"), cached: true };
     }
     if (hash) {
       const r = await svc.from("extraction_ocr_layer")
         .select("*").eq("tenant_id", tenantId).eq("content_hash", hash)
         .is("document_id", null).maybeSingle();
-      if (r?.data) return { layer: rowToLayer(r.data, "ocr"), cached: true };
+      if (usableOcrRow(r?.data)) return { layer: rowToLayer(r.data, "ocr"), cached: true };
     }
   } catch (_e) { /* fall through */ }
-  // docai_mistral_ocr_batch is not read: Mistral has no synchronous batch
-  // OCR endpoint, so every call is realtime (see mistral.js).
-  const ocrOpts = {
-    settings,   // #210: lets the Mistral client read the per-tenant OCR key
-  };
-  const layer = await extractOcrLayer({ buffer: bytes, filename, mimeType: mime, opts: ocrOpts });
+  // Budget spent: the run goes on without OCR, as on any OCR failure, and
+  // nothing is cached, so the next run tries again.
+  const guard = await allowedToCall(svc, { ...settings, tenant_id: tenantId }, "mistral_ocr");
+  if (!guard.allowed) return { layer: failedOcrLayer(guard.reason || "over_daily_budget"), cached: false };
+  // settings (#210) lets the Mistral client read the per-tenant OCR key.
+  const layer = await extractOcrLayer({ buffer: bytes, filename, mimeType: mime, opts: { settings } });
+  // error is null only when Mistral answered; record the pages it read.
+  if (!layer.error) await recordCall(svc, { tenantId, adapter: "mistral_ocr", costUsd: mistralOcrCostUsd(layer.page_count) });
   try {
     const insert = {
       tenant_id: tenantId,
@@ -651,6 +658,7 @@ export const runExtractionPipeline = async (params) => {
       char_count: ocrLayer?.char_count,
       page_count: ocrLayer?.page_count,
       bbox_count: ocrLayer?.bbox_count,
+      error: ocrLayer?.error || null,
       cached: got.cached,
       low_confidence_page_count: lowConfPages.length,
       low_confidence_pages: lowConfPages.slice(0, 30), // cap to keep payload small

@@ -112,6 +112,23 @@ const classifyOcr = (totalChars, pageBreakdown) => {
   return allHaveText ? "ok" : "partial";
 };
 
+// The layer for an OCR that did not run or got no answer. error says why
+// (run.js also uses it when the tenant's daily OCR budget is spent).
+export const failedOcrLayer = (error, t0 = Date.now()) => ({
+  ok: false,
+  status: "failed",
+  page_count: 0,
+  char_count: 0,
+  body_text: null,
+  page_breakdown: [],
+  bbox_count: 0,
+  provider: "mistral",
+  provider_model: null,
+  latency_ms: Date.now() - t0,
+  raw_pages: [],
+  error,
+});
+
 // Public API. Pass raw bytes (PDF or image). Returns the same
 // shape text_layer.js does so the dispatcher can treat L1 + L2
 // uniformly:
@@ -133,22 +150,7 @@ const classifyOcr = (totalChars, pageBreakdown) => {
 // stores the compact summary.
 export const extractOcrLayer = async ({ buffer, filename, mimeType, opts }) => {
   const t0 = Date.now();
-  if (!buffer || !buffer.length) {
-    return {
-      ok: false,
-      status: "failed",
-      page_count: 0,
-      char_count: 0,
-      body_text: null,
-      page_breakdown: [],
-      bbox_count: 0,
-      provider: "mistral",
-      provider_model: null,
-      latency_ms: Date.now() - t0,
-      raw_pages: [],
-      error: "no bytes provided",
-    };
-  }
+  if (!buffer || !buffer.length) return failedOcrLayer("no bytes provided", t0);
   // Wave 2.1: image preprocessing. For raster inputs (jpeg, png,
   // tiff, webp) we run the deskew + upscale + normalize chain
   // before handing bytes to the OCR provider. Sharp is loaded
@@ -170,20 +172,7 @@ export const extractOcrLayer = async ({ buffer, filename, mimeType, opts }) => {
   try {
     result = await ocrDocument({ buffer: ocrBuffer, filename, mimeType: ocrMime, opts });
   } catch (err) {
-    return {
-      ok: false,
-      status: "failed",
-      page_count: 0,
-      char_count: 0,
-      body_text: null,
-      page_breakdown: [],
-      bbox_count: 0,
-      provider: "mistral",
-      provider_model: null,
-      latency_ms: Date.now() - t0,
-      raw_pages: [],
-      error: err?.message || "ocr_threw",
-    };
+    return failedOcrLayer(err?.message || "ocr_threw", t0);
   }
   const pages = Array.isArray(result?.pages) ? result.pages : [];
   const breakdown = summarisePages(pages);

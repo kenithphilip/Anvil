@@ -53,8 +53,15 @@ const ALWAYS_FREE = new Set(["docling", "marker", "excel", "gaeb"]);
 //                   as the primary.
 //   Opus 4.7:       $5 in / $25 out, +35% from new tokenizer. Used
 //                   only for escalate / re-extract.
-//   Mistral OCR 3:  $1 / 1k pages batch -> ~$0.001 per PO at
-//                   ~1 page per PO.
+//   Mistral OCR:    see MISTRAL_OCR_USD_PER_PAGE below.
+//
+// Mistral OCR 4.1 (mistral-ocr-latest, realtime /v1/ocr, the only OCR
+// request mistral.js sends): $4 / 1k pages. This is the one OCR price: PO
+// OCR and drawing OCR record pages x this, and the per-call fallback below
+// counts one page. Override with COST_USD_MISTRAL_OCR.
+const MISTRAL_OCR_USD_PER_PAGE = Number(process.env.COST_USD_MISTRAL_OCR || 0.004);
+export const mistralOcrCostUsd = (pages) => Math.round(Number(pages || 0) * MISTRAL_OCR_USD_PER_PAGE * 10000) / 10000;
+
 const DEFAULT_COST_USD = {
   claude:        Number(process.env.COST_USD_CLAUDE              || 0.022),
   // Bet 1: Gemini 3 Flash. The cheaper 2.5 Flash entry stays
@@ -67,11 +74,7 @@ const DEFAULT_COST_USD = {
   unstructured:  Number(process.env.COST_USD_UNSTRUCTURED        || 0.01),
   docling:       Number(process.env.COST_USD_DOCLING             || 0),
   marker:        Number(process.env.COST_USD_MARKER              || 0),
-  // Bet 1: Mistral OCR 3 batch endpoint. Tenants who flip
-  // docai_mistral_ocr_batch=false land on the realtime endpoint
-  // (~$0.002 per page); operator overrides via env.
-  mistral_ocr:   Number(process.env.COST_USD_MISTRAL_OCR_3
-                   || process.env.COST_USD_MISTRAL_OCR           || 0.001),
+  mistral_ocr:   MISTRAL_OCR_USD_PER_PAGE,
   // LlamaParse (LlamaCloud). "agentic" tier ~30 credits/page and credits
   // ~$1/1000 -> ~$0.03 for a 1-page PO; override per tier via env.
   llamaparse:    Number(process.env.COST_USD_LLAMAPARSE          || 0.03),

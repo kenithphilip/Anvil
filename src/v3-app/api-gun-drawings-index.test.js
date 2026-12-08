@@ -91,7 +91,8 @@ vi.mock("../api/_lib/mistral.js", () => ({
     return { pages: H.ocrPages(pages), model: "ocr-test" };
   },
 }));
-vi.mock("../api/_lib/cost_guard.js", () => ({
+vi.mock("../api/_lib/cost_guard.js", async (importOriginal) => ({
+  mistralOcrCostUsd: (await importOriginal()).mistralOcrCostUsd,
   allowedToCall: async () => (H.budgetOk ? { allowed: true } : { allowed: false, reason: "over_daily_budget" }),
   recordCall: async (_svc, x) => { H.recorded.push(x); },
   __consts__: { DEFAULT_COST_USD: { gemini: 0.0035 } },
@@ -384,10 +385,10 @@ describe("POST /spare_matrix/drawings/index (G-7 OCR)", () => {
     expect(balloons().every((c) => c.source === "ocr" && c.link_status === "auto")).toBe(true);
     expect(balloons().find((c) => c.label === "2").bbox).toEqual({ x0: 600, y0: 300, x1: 612, y1: 320, page_width: 2000, page_height: 1400 });
     expect(drawing().index_detail).toMatchObject({
-      source: "ocr", coverage: 1, cost_usd: 0.024,
-      ocr: [{ pages: [1], cost_usd: 0.002, model: "ocr-test" }],
+      source: "ocr", coverage: 1, cost_usd: 0.026,
+      ocr: [{ pages: [1], cost_usd: 0.004, model: "ocr-test" }],
     });
-    expect(H.recorded).toEqual([{ tenantId: TENANT, adapter: "mistral_ocr", costUsd: 0.002 }]);
+    expect(H.recorded).toEqual([{ tenantId: TENANT, adapter: "mistral_ocr", costUsd: 0.004 }]);
   });
 
   it("indexes an image the same way", async () => {
@@ -498,7 +499,7 @@ describe("POST /spare_matrix/drawings/index (G-8 vision)", () => {
     const b2 = balloons()[0].bbox;
     expect([b2.x0, b2.y0, b2.x1, b2.y1].map(Math.round)).toEqual([295, 140, 312, 168]);
     expect(res._json.index_status).toBe("needs_review");
-    expect(res._json.index_detail).toMatchObject({ coverage: 0.667, vision: [{ page: 1, found: 2, cost_usd: 0.0035 }], cost_usd: 0.0275 });
+    expect(res._json.index_detail).toMatchObject({ coverage: 0.667, vision: [{ page: 1, found: 2, cost_usd: 0.0035 }], cost_usd: 0.0295 });
   });
 
   it("never calls vision with the switch off", async () => {

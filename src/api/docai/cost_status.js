@@ -437,14 +437,12 @@ export default async function handler(req, res) {
         || process.env.ANTHROPIC_MODEL_DEFAULT
         || "claude-sonnet-4-6",
       // Bet 1: surface the Gemini model pin + the fallback
-      // confidence threshold + the Mistral OCR batch flag + the
-      // Gemini media_resolution knob so the admin DocAI panel can
+      // confidence threshold + the Gemini media_resolution knob so the admin DocAI panel can
       // render the new pickers.
       gemini_model: settings?.docai_gemini_model
         || process.env.GEMINI_MODEL_DEFAULT
         || "gemini-3-flash-preview",
       fallback_confidence: settings?.docai_fallback_confidence ?? 0.85,
-      mistral_ocr_batch: settings?.docai_mistral_ocr_batch !== false,
       gemini_media_resolution: settings?.docai_gemini_media_resolution || "high",
       adapter_health: adapterHealth,
       tenant_has_key: tenantHasKey,

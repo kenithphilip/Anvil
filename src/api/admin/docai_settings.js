@@ -113,12 +113,6 @@ const validateFallbackConfidence = (value) => {
   return null;
 };
 
-const validateMistralOcrBatch = (value) => {
-  if (value == null) return null;
-  if (typeof value !== "boolean") return "docai_mistral_ocr_batch must be a boolean";
-  return null;
-};
-
 const validateGeminiMediaResolution = (value) => {
   if (value == null || value === "") return null;
   if (typeof value !== "string" || !GEMINI_MEDIA_RESOLUTIONS.has(value)) {
@@ -135,7 +129,10 @@ const SAFE_KEYS = [
   "docai_gemini_fallback_model",
   // Bet 1.
   "docai_fallback_confidence",
-  "docai_mistral_ocr_batch",
+  // tenant_settings.docai_mistral_ocr_batch (migration 098) is unused since
+  // #658: Mistral has no synchronous batch OCR endpoint, so every OCR call is
+  // realtime. Nothing reads or writes it; the column stays until a migration
+  // drops it.
   "docai_gemini_media_resolution",
   // PR 6: the prompt A/B lever. Writable here so switching an experiment on or
   // off — or pinning a tenant out of one — is a settings change rather than a
@@ -179,7 +176,6 @@ export default async function handler(req, res) {
         docai_gemini_fallback_model: settings?.docai_gemini_fallback_model || null,
         // Bet 1.
         docai_fallback_confidence: settings?.docai_fallback_confidence ?? null,
-        docai_mistral_ocr_batch: settings?.docai_mistral_ocr_batch !== false,
         docai_gemini_media_resolution: settings?.docai_gemini_media_resolution || null,
       });
     }
@@ -226,11 +222,6 @@ export default async function handler(req, res) {
         else updates.docai_fallback_confidence = body.docai_fallback_confidence == null
           ? null
           : Number(body.docai_fallback_confidence);
-      }
-      if (Object.prototype.hasOwnProperty.call(body, "docai_mistral_ocr_batch")) {
-        const err = validateMistralOcrBatch(body.docai_mistral_ocr_batch);
-        if (err) errors.push(err);
-        else updates.docai_mistral_ocr_batch = !!body.docai_mistral_ocr_batch;
       }
       if (Object.prototype.hasOwnProperty.call(body, "docai_gemini_media_resolution")) {
         const err = validateGeminiMediaResolution(body.docai_gemini_media_resolution);

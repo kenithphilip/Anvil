@@ -22,6 +22,7 @@ import { AnvilBackend } from "../lib/api";
 import { canDo } from "../lib/rbac";
 import { ReviewPaneSelectionProvider, useReviewPaneSelection } from "./ReviewPaneContext";
 import { PdfErrorBoundary } from "./ReviewPane";
+import { BboxOverlay } from "./BboxOverlay";
 import type { DrawnBox, EvidenceBbox } from "./PdfPagePreview";
 
 const PdfPagePreview = lazy(() => import("./PdfPagePreview"));
@@ -174,7 +175,12 @@ const ViewerBody: React.FC<DrawingViewerProps> = ({ drawing, review = false, par
 
   let pane: React.ReactNode;
   if (!url) pane = <div className="mono-sm" style={{ padding: 16, opacity: 0.6 }}>{err ? "" : "Loading drawing…"}</div>;
-  else if (format === "image") pane = <img src={url} alt={drawing.original_filename || "drawing"} style={{ maxWidth: "100%" }} />;
+  // G-7: image drawings get their OCR callouts on the image.
+  else if (format === "image") pane = (
+    <div style={{ overflow: "auto", padding: 8 }}>
+      <BboxOverlay src={url} alt={drawing.original_filename || "drawing"} rows={rows} selectedPath={selectedField} onSelect={setSelectedField} />
+    </div>
+  );
   else if (format !== "pdf") pane = <div className="mono-sm" style={{ padding: 16 }}>No viewer for {format} files. <a href={url} target="_blank" rel="noopener noreferrer">Download it</a>.</div>;
   else if (pdfFailed) pane = <embed src={url} type="application/pdf" style={{ width: "100%", height: "100%" }} />;
   else pane = (

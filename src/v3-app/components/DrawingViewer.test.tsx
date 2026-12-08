@@ -141,3 +141,17 @@ describe("DrawingViewer (G-6)", () => {
     }
   });
 });
+
+describe("DrawingViewer (G-7)", () => {
+  it("draws the callouts of an image drawing, and a click on a box selects its part", async () => {
+    installRbac("sales_engineer");
+    const { container } = render(<DrawingViewer drawing={{ ...drawing, format: "image" }} onClose={() => {}} />);
+    await waitFor(() => expect(container.querySelectorAll("rect[data-field-path]").length).toBe(3));
+    // View mode: auto (r1, b1) and confirmed (b3) only.
+    expect([...container.querySelectorAll("rect")].map((r) => r.getAttribute("data-field-path")).sort())
+      .toEqual(["part:P-100", "part:P-100", "part:P-300"]);
+    fireEvent.click(container.querySelector("rect[data-field-path='part:P-300']")!);
+    await waitFor(() => expect(screen.getByRole("link", { name: "P-300" })).toBeTruthy());
+    expect(container.querySelector("rect[data-field-path='part:P-300']")!.getAttribute("stroke-width")).toBe("3");
+  });
+});

@@ -294,6 +294,12 @@ number, read from the PDF operator list.
 
 - **OCR (G-7).** Mistral OCR (`mistral.js:62`) returns blocks with boxes. Run
   it only on the pages that need it. The same detector runs on its blocks.
+  Found by the G-7 build: the shared client asked for no blocks (Mistral
+  returns them only with `include_blocks`, OCR 4 or newer) and read the wrong
+  box keys. Drawing OCR now sends `include_blocks` with block confidences on
+  the realtime endpoint, and reads `top_left_x` .. `bottom_right_y`. Blocks are
+  paragraphs, so `drawing-ocr.js` splits each into word items with estimated
+  boxes. The PO pipeline's own OCR request is unchanged.
 - **Vision (G-8).** A new prompt asks a vision model for every balloon number
   on the page with a box. Off by default per tenant (GD-5). A vision box
   starts as `needs_review` unless the OCR text inside that box agrees. The box

@@ -14,7 +14,7 @@
 // PDF.js. Image documents (PNG / JPG / WebP / TIFF) work
 // directly.
 
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface OcrBbox {
   // Source-pixel rectangle. The Mistral pipeline persists these
@@ -35,6 +35,8 @@ export interface OcrEvidenceRow {
   value: string | null;
   confidence: number | null;
   field_path?: string | null;
+  colour?: string;
+  dashed?: boolean;
 }
 
 export interface BboxOverlayProps {
@@ -46,12 +48,17 @@ export interface BboxOverlayProps {
   page?: number;
   // Forwarded to the <img>.
   imgStyle?: React.CSSProperties;
+  // Gun drawing viewer (G-7): rows whose field_path equals this stay
+  // highlighted and scroll into view; a click reports the row's path.
+  selectedPath?: string | null;
+  onSelect?: (path: string) => void;
 }
 
 export const BboxOverlay: React.FC<BboxOverlayProps> = ({
-  src, alt, rows, page, imgStyle,
+  src, alt, rows, page, imgStyle, selectedPath, onSelect,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   const [active, setActive] = useState<string | null>(null);
 
@@ -86,6 +93,12 @@ export const BboxOverlay: React.FC<BboxOverlayProps> = ({
   const visible = rows.filter((r) =>
     r.bbox && (activePage == null || r.page_number === activePage));
 
+  useEffect(() => {
+    if (!selectedPath || !svgRef.current) return;
+    const hit = [...svgRef.current.querySelectorAll("rect")].find((r) => r.getAttribute("data-field-path") === selectedPath);
+    hit?.scrollIntoView?.({ block: "center", inline: "center", behavior: "smooth" });
+  }, [selectedPath, box]);
+
   return (
     <div style={{ position: "relative", display: "inline-block", maxWidth: "100%" }}>
       <img
@@ -102,6 +115,7 @@ export const BboxOverlay: React.FC<BboxOverlayProps> = ({
       />
       {box && visible.length > 0 && (
         <svg
+          ref={svgRef}
           aria-hidden="true"
           width={box.w}
           height={box.h}
@@ -117,15 +131,19 @@ export const BboxOverlay: React.FC<BboxOverlayProps> = ({
             const y = b.y0 * sy;
             const w = (b.x1 - b.x0) * sx;
             const h = (b.y1 - b.y0) * sy;
-            const isActive = active === row.id;
+            const path = row.field_path || row.id;
+            const isActive = active === row.id || (selectedPath != null && path === selectedPath);
             return (
               <g key={row.id}>
                 <rect
+                  data-field-path={path}
                   x={x} y={y} width={w} height={h}
                   fill={isActive ? "rgba(200, 255, 43, 0.25)" : "rgba(200, 255, 43, 0.08)"}
-                  stroke={isActive ? "var(--accent-2, #6BBA00)" : "var(--accent, #C8FF2B)"}
-                  strokeWidth={isActive ? 2 : 1}
+                  stroke={row.colour || (isActive ? "var(--accent-2, #6BBA00)" : "var(--accent, #C8FF2B)")}
+                  strokeWidth={isActive ? 3 : 1}
+                  strokeDasharray={row.dashed ? "5 3" : undefined}
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
+                  onClick={() => onSelect?.(path)}
                   onMouseEnter={() => setActive(row.id)}
                   onMouseLeave={() => setActive((cur) => (cur === row.id ? null : cur))}
                 >

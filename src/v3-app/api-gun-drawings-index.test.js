@@ -8,7 +8,11 @@ const TENANT = "00000000-0000-0000-0000-0000000000aa";
 const OTHER = "00000000-0000-0000-0000-0000000000bb";
 const USER = "00000000-0000-0000-0000-0000000000cc";
 
-const H = vi.hoisted(() => ({ ctx: null, tables: {}, pages: [], pageCount: 1, extract: null, runs: 0 }));
+const H = vi.hoisted(() => ({
+  ctx: null, tables: {}, pages: [], pageCount: 1, extract: null, runs: 0, runParams: null,
+  // G-7 OCR stubs: the pages each call returns, the calls, the budget.
+  ocrPages: () => [], ocrCalls: [], ocrError: null, budgetOk: true, recorded: [], chunked: null,
+}));
 
 const makeSvc = () => ({
   from(table) {
@@ -61,8 +65,9 @@ vi.mock("../api/_lib/audit.js", () => ({ recordAudit: async () => {}, recordEven
 vi.mock("../api/_lib/stripe-client.js", () => ({ tenantSettings: async () => ({}) }));
 vi.mock("../api/_lib/docai/run.js", () => ({
   // The real pipeline stores its run; the index reuses it on a re-index.
-  runExtractionPipeline: async () => {
+  runExtractionPipeline: async (params) => {
     H.runs++;
+    H.runParams = params;
     H.tables.extraction_runs.push({ id: H.extract.runId, tenant_id: H.ctx.tenantId, normalized_extract: H.extract.normalized });
     return H.extract;
   },
@@ -70,7 +75,23 @@ vi.mock("../api/_lib/docai/run.js", () => ({
 vi.mock("../api/_lib/docai/text_layer.js", () => ({
   extractTextItems: async () => (H.pages.length ? { raw_pages: H.pages, source: "text_layer_items" } : null),
 }));
-vi.mock("../api/_lib/docai/pdf-chunker.js", () => ({ probePdfPageCount: async () => H.pageCount }));
+vi.mock("../api/_lib/docai/pdf-chunker.js", () => ({
+  probePdfPageCount: async () => H.pageCount,
+  chunkPdf: async (_bytes, { keepPages }) => { H.chunked = keepPages; return { chunks: [{ buffer: new Uint8Array([1]) }] }; },
+}));
+vi.mock("../api/_lib/mistral.js", () => ({
+  ocrDocument: async ({ mimeType, opts }) => {
+    const pages = H.chunked;
+    H.ocrCalls.push({ mimeType, blocks: opts?.blocks, pages });
+    H.chunked = null;
+    if (H.ocrError) throw new Error(H.ocrError);
+    return { pages: H.ocrPages(pages), model: "ocr-test" };
+  },
+}));
+vi.mock("../api/_lib/cost_guard.js", () => ({
+  allowedToCall: async () => (H.budgetOk ? { allowed: true } : { allowed: false, reason: "over_daily_budget" }),
+  recordCall: async (_svc, x) => { H.recorded.push(x); },
+}));
 
 import indexRoute from "../api/spare_matrix/drawings/index.js";
 import calloutsRoute from "../api/spare_matrix/drawings/callouts.js";
@@ -119,6 +140,13 @@ const seed = () => {
   H.pageCount = 1;
   H.extract = extract();
   H.runs = 0;
+  H.runParams = null;
+  H.ocrPages = () => [];
+  H.ocrCalls = [];
+  H.ocrError = null;
+  H.budgetOk = true;
+  H.recorded = [];
+  H.chunked = null;
   H.tables = {
     spare_matrix_rows: [
       { id: "g1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", bom_asset_id: "a1" },
@@ -249,16 +277,14 @@ describe("POST /spare_matrix/drawings/index (full)", () => {
     expect(H.runs).toBe(0);
   });
 
-  it("marks images and text-less PDFs as needing OCR, and books over 40 pages as unsupported", async () => {
-    drawing().format = "image";
-    expect((await post({ id: "w1" }))._json.index_detail).toEqual({ reason: "needs_ocr", format: "image" });
+  it("marks DXF files and books over 40 pages as unsupported, before any paid call", async () => {
+    drawing().format = "dxf";
+    expect((await post({ id: "w1" }))._json.index_detail).toEqual({ reason: "format", format: "dxf" });
     drawing().format = "pdf";
-    H.pages = [];
-    expect((await post({ id: "w1" }))._json.index_detail.reason).toBe("needs_ocr");
-    H.pages = [drawingPage()];
     H.pageCount = 41;
     expect((await post({ id: "w1" }))._json).toMatchObject({ index_status: "unsupported", index_detail: { reason: "too_many_pages" } });
     expect(H.runs).toBe(0);
+    expect(H.ocrCalls).toEqual([]);
   });
 
   it("records a failure when the drawing has no parts list", async () => {
@@ -315,6 +341,109 @@ describe("POST /spare_matrix/drawings/index (identify)", () => {
   it("works on unclear staged PDFs only", async () => {
     drawing("s1").match_status = "matched";
     expect((await post({ id: "s1", mode: "identify" }))._status).toBe(400);
+  });
+});
+
+// G-7: the same drawing as OCR sees it, at twice the size (pixels). Balloons
+// are text blocks; the parts list and the title block are table blocks.
+const ocrBlock = (text, x0, y0, x1, y1, type = "text", confidence = 0.97) => ({ text, bbox: [x0, y0, x1, y1], type, confidence });
+const ocrDrawingPage = (index = 0, gun = "GUN-12", balloons = true) => ({
+  index, width: 2000, height: 1400,
+  blocks: [
+    ...(balloons ? [ocrBlock("1", 400, 400, 412, 420), ocrBlock("2", 600, 300, 612, 320), ocrBlock("3", 500, 640, 512, 660)] : []),
+    ocrBlock("| 1 | AB-1001 | BOLT M8 | 2 |\n| 2 | AB-1002 | NUT M8 | 4 |\n| 3 | AB-1003 | WASHER | 1 |", 1400, 1180, 1912, 1260, "table"),
+    ocrBlock(gun, 1700, 1340, 1800, 1360, "table"),
+  ],
+});
+const balloons = () => callouts().filter((c) => c.kind === "balloon");
+
+describe("POST /spare_matrix/drawings/index (G-7 OCR)", () => {
+  it("indexes a scanned PDF through one OCR call, and the run reads that text", async () => {
+    H.pages = [];
+    H.ocrPages = (pageNos) => pageNos.map((n) => ocrDrawingPage(n - 1));
+    const res = await post({ id: "w1" });
+    expect(res._json.index_status).toBe("indexed");
+    expect(H.ocrCalls).toEqual([{ mimeType: "application/pdf", blocks: true, pages: [1] }]);
+    expect(H.runParams.hints.bodyText).toContain("AB-1002");
+    expect(H.runParams.sourceType).toBe("pdf");
+    // Balloons from OCR blocks, in OCR pixels; the table's own numbers are not balloons.
+    expect(balloons().map((c) => c.label).sort()).toEqual(["1", "2", "3"]);
+    expect(balloons().every((c) => c.source === "ocr" && c.link_status === "auto")).toBe(true);
+    expect(balloons().find((c) => c.label === "2").bbox).toEqual({ x0: 600, y0: 300, x1: 612, y1: 320, page_width: 2000, page_height: 1400 });
+    expect(drawing().index_detail).toMatchObject({
+      source: "ocr", coverage: 1, cost_usd: 0.024,
+      ocr: [{ pages: [1], cost_usd: 0.002, model: "ocr-test" }],
+    });
+    expect(H.recorded).toEqual([{ tenantId: TENANT, adapter: "mistral_ocr", costUsd: 0.002 }]);
+  });
+
+  it("indexes an image the same way", async () => {
+    drawing().format = "image";
+    H.tables.documents[0].mime_type = "image/png";
+    H.ocrPages = () => [ocrDrawingPage(0)];
+    const res = await post({ id: "w1" });
+    expect(res._json.index_status).toBe("indexed");
+    expect(H.ocrCalls).toEqual([{ mimeType: "image/png", blocks: true, pages: null }]);
+    expect(H.runParams).toMatchObject({ sourceType: "image", mime: "image/png" });
+    expect(balloons()).toHaveLength(3);
+  });
+
+  it("fails without an LLM call when OCR fails or the OCR budget is spent", async () => {
+    H.pages = [];
+    H.ocrError = "Mistral API key not set";
+    let res = await post({ id: "w1" });
+    expect(res._json).toMatchObject({ index_status: "failed", index_detail: { reason: "ocr_failed", message: "Mistral API key not set" } });
+    H.ocrError = null;
+    H.budgetOk = false;
+    res = await post({ id: "w1" });
+    expect(res._json.index_detail).toMatchObject({ reason: "ocr_failed", message: "over_daily_budget" });
+    expect(H.ocrCalls).toHaveLength(1);
+    expect(H.runs).toBe(0);
+  });
+
+  it("OCRs a text page whose balloons are not text, and adds them in page units", async () => {
+    // CAD SHX: the parts list is text, the balloons are drawn as lines.
+    H.pages = [{ ...drawingPage(), items: drawingPage().items.slice(4) }];
+    H.ocrPages = (pageNos) => pageNos.map((n) => ocrDrawingPage(n - 1));
+    const res = await post({ id: "w1" });
+    expect(H.runs).toBe(1);
+    expect(H.ocrCalls).toEqual([{ mimeType: "application/pdf", blocks: true, pages: [1] }]);
+    expect(H.runParams.hints).toEqual({});
+    expect(balloons().map((c) => c.label).sort()).toEqual(["1", "2", "3"]);
+    // OCR pixels scaled to the text layer's page (1000 x 700).
+    expect(balloons().find((c) => c.label === "2").bbox).toEqual({ x0: 300, y0: 150, x1: 306, y1: 160, page_width: 1000, page_height: 700 });
+    expect(res._json.index_detail).toMatchObject({ source: "text_layer+ocr", coverage: 1, low_coverage_pages: [] });
+  });
+
+  it("keeps the text-layer balloons and adds only the labels OCR found that the text missed", async () => {
+    // Text layer finds balloon 1 only; OCR finds 1, 2, 3.
+    const items = drawingPage().items;
+    H.pages = [{ ...drawingPage(), items: [items[0], ...items.slice(4)] }];
+    H.ocrPages = (pageNos) => pageNos.map((n) => ocrDrawingPage(n - 1));
+    await post({ id: "w1" });
+    const byLabel = Object.fromEntries(balloons().map((c) => [c.label, c.source]));
+    expect(byLabel).toEqual({ 1: "text_layer", 2: "ocr", 3: "ocr" });
+  });
+
+  it("keeps the text-layer result when the page OCR fails, and says so", async () => {
+    H.pages = [{ ...drawingPage(), items: drawingPage().items.slice(4) }];
+    H.ocrError = "Mistral 500";
+    const res = await post({ id: "w1" });
+    expect(res._json.index_status).toBe("needs_review");
+    expect(res._json.index_detail.reasons).toEqual(expect.arrayContaining(["low_coverage", "ocr_failed"]));
+  });
+
+  it("reads the title block of a scanned staged file through OCR of page 1", async () => {
+    H.tables.gun_drawings.push({ id: "s1", tenant_id: TENANT, matrix_id: "m1", row_id: null, gun_no: null, kind: "drawing_2d", format: "pdf",
+      document_id: "d1", status: "staged", match_status: "unmatched", match_detail: {} });
+    H.pages = [];
+    H.pageCount = 3;
+    H.ocrPages = () => [ocrDrawingPage(0, "GUN-13", false)];
+    const res = await post({ id: "s1", mode: "identify" });
+    expect(res._json.found).toEqual(["GUN-13"]);
+    expect(H.ocrCalls).toEqual([{ mimeType: "application/pdf", blocks: true, pages: [1] }]);
+    expect(drawing("s1")).toMatchObject({ gun_no: "GUN-13", match_status: "matched" });
+    expect(H.runs).toBe(0);
   });
 });
 

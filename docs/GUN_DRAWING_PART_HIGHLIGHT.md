@@ -304,6 +304,33 @@ number, read from the PDF operator list.
   on the page with a box. Off by default per tenant (GD-5). A vision box
   starts as `needs_review` unless the OCR text inside that box agrees. The box
   coordinates go through `normaliseBbox` (`bbox-evidence.js:60-74`).
+  As built (`src/api/_lib/drawing-vision.js`): one Gemini call per page (a
+  one-page PDF or the image), at most 4 pages, in parallel, each behind the
+  `gemini` daily budget. The prompt lists the parts-list balloon numbers, and
+  a box with any other label is dropped, as is a box wider or taller than 8 %
+  of the page. The index route sends a page to vision only when the switch is
+  on and the page is still under 60 % after OCR; vision adds only the labels
+  the text layer and OCR missed. Both vision scores in 5.2 are under the 0.85
+  auto line, so every vision box goes to review; agreement only raises the
+  score from 0.60 to 0.80. `index_detail.vision` lists each call (page, model,
+  boxes found, tokens, cost), and the cost is in `index_detail.cost_usd`. The
+  cost is the `cost_guard` estimate per call; the tokens are kept so the real
+  cost can be worked out.
+- **Golden set and the switch (G-8).** The repo is public, so the golden set
+  is the tenant's own reviewed balloons, not files in the repo. Truth: the
+  confirmed balloon callouts of a file, manual boxes included, except confirmed
+  vision boxes (vision would be measured against itself). Known wrong spots:
+  rejected callouts. **Measure vision** on the Drawings panel (admin) runs the
+  vision call on each file's reviewed pages and stores the counts in
+  `gun_drawings.vision_eval`: a box on a reviewed balloon is a true positive; a
+  box with a reviewed label that hits no reviewed balloon, a second box on one
+  balloon, or a box on a rejected spot is a false positive; a box with a label
+  nobody reviewed on that page is not scored. Precision is tp / (tp + fp) and
+  recall is tp / truths. **Turn on** needs a measurement of at least 30 reviewed
+  balloons; the admin reads the numbers and decides. Two limits: a true repeat
+  of a reviewed label that nobody confirmed counts as a false positive, so
+  precision is a floor; and balloons confirmed from the text layer are the
+  easy ones, so manual boxes on missed balloons make the best truth.
 
 ### 4.5 What each provider costs, and when it runs
 
@@ -488,9 +515,12 @@ create index if not exists drawing_callouts_doc_idx on drawing_callouts (tenant_
 ```sql
 -- 277_drawing_vision_flag.sql
 alter table tenant_settings add column if not exists drawing_vision_enabled boolean not null default false;
+alter table gun_drawings add column if not exists vision_eval jsonb;
 ```
 
-Ships with G-8 only.
+Ships with G-8 only. `vision_eval` holds the last measurement of one drawing
+(4.4): `{ tp, fp, unscored, truths, pages, model, cost_usd, measured_at }`. A
+re-index does not touch it.
 
 ### 6.4 Reused, not changed
 
@@ -607,6 +637,8 @@ route (`router.js:1138-1140`), and in `anvil-client.js` under
 | `GET /api/spare_matrix/drawings/callouts?drawing_id=` | read | `requirePermission(ctx, "read")` | parent row by `tenant_id` first, then callouts by `tenant_id` and `document_id` |
 | `POST /api/spare_matrix/drawings/callouts/update` `{ id, link_status?, part_no?, bbox? }` and create (manual box) | write | `drawing.index` | load the callout by `tenant_id` and `id`; 404 if absent; update with both filters |
 | `GET /api/spare_matrix/drawings/locate?part_no=&row_id=\|bom_asset_id=` | read | `read` | callouts by `tenant_id` and `part_key`, joined to committed `gun_drawings` by `tenant_id`; only `auto` and `confirmed` unless `include_unconfirmed=1` |
+| `GET /api/spare_matrix/drawings/vision` | read | `read` | the switch from `tenant_settings` and the golden set from `drawing_callouts` and `gun_drawings`, each by `tenant_id` |
+| `POST /api/spare_matrix/drawings/vision` `{ id }` (measure) or `{ enabled }` (switch) | admin | `requirePermission(ctx, "admin")` | the drawing, its document and its callouts by `tenant_id`; scan gate; the switch upserts the caller's own `tenant_settings` row |
 | existing `stage`, `update`, `commit` | write | unchanged | unchanged; `commit` gains the supersede step |
 
 New action, in both lists in the same PR (G-4):

@@ -21,6 +21,11 @@
 // detection, and OCR adds the labels the text layer missed. 'identify' reads
 // page 1 through OCR when the file has no text layer. DXF, DWG and STEP get
 // reason 'format'.
+//
+// G-8: with tenant_settings.drawing_vision_enabled (off by default, GD-5), a
+// page still under 60 % after OCR goes to the vision model (drawing-vision.js).
+// Vision adds only labels OCR and the text layer missed, and every vision box
+// goes to review. index_detail.vision lists each call with its cost.
 
 import { applyCors, handlePreflight, json, readBody, sendError } from "../../_lib/cors.js";
 import { resolveContext, requirePermission, requireAction } from "../../_lib/auth.js";
@@ -36,6 +41,7 @@ import { resolveGunAssets } from "../../_lib/gun-asset-link.js";
 import { normGun } from "../../_lib/gun-drawing-match.js";
 import { normPart } from "../../_lib/line-compare.js";
 import { ocrDrawing, ocrPage, ocrText } from "../../_lib/drawing-ocr.js";
+import { visionBalloons } from "../../_lib/drawing-vision.js";
 import {
   normLabel, partsListArea, detectBalloons, linkCallouts, lowerScoreWins,
   lineBlocks, growRowsToTable, gunsNamedOnPages, gunCheck,
@@ -45,6 +51,7 @@ const MAX_PAGES = 40;          // the extractor reads page 1 only above this (do
 const LOW_COVERAGE = 0.6;      // section 4.3: below this, the page needs OCR (G-7)
 const REPLACEABLE = ["auto", "needs_review", "unlinked"];
 const MIGRATION_RE = /schema cache|does not exist|column|relation/i;
+const BUDGET_MS = 55000;       // the dispatcher allows 60 s; vision skips a page it cannot finish
 
 const round3 = (n) => Math.round(n * 1000) / 1000;
 const centreIn = (a, b) => !!(a && b)
@@ -75,6 +82,7 @@ export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;
   applyCors(req, res);
   if (req.method !== "POST") return json(res, 405, { error: { message: "Method not allowed" } });
+  const deadlineAt = Date.now() + BUDGET_MS;
   let failed = null; // set once a full index starts: an error then leaves index_status 'failed' (Re-index retries)
   try {
     const ctx = await resolveContext(req);
@@ -279,14 +287,29 @@ export default async function handler(req, res) {
     // A text page with a parts list and few balloons: CAD SHX text is often
     // drawn as lines, so OCR reads the labels the text layer missed.
     const lowNos = pages.map((p) => Number(p.index) + 1).filter((n) => partsListArea(rows, n) && pageCoverage(n) < LOW_COVERAGE);
+    const lateOcr = new Map(); // page_no -> OCR page in text-page units
     if (lowNos.length && labelSet.size) {
       const r = await runOcr(lowNos);
       if (r.ok) {
         for (const raw of r.pages) {
-          const tp = pages.find((p) => p.index === raw.index);
-          add(raw.index + 1, detect(ocrPage(raw, raw.index, tp), "ocr"));
+          const op = ocrPage(raw, raw.index, pages.find((p) => p.index === raw.index));
+          lateOcr.set(raw.index + 1, op);
+          add(raw.index + 1, detect(op, "ocr"));
         }
       }
+    }
+    // G-8: pages still under the line go to the vision model, when the tenant turned it on.
+    let vision = null;
+    const visionNos = settings?.drawing_vision_enabled && labelSet.size
+      ? allPages.map((p) => Number(p.index) + 1).filter((n) => partsListArea(rows, n) && pageCoverage(n) < LOW_COVERAGE)
+      : [];
+    if (visionNos.length) {
+      const visionPages = visionNos.map((n) => {
+        const own = allPages.filter((p) => Number(p.index) + 1 === n);
+        return { page_no: n, width: own[0].width, height: own[0].height, items: [...own, lateOcr.get(n)].flatMap((p) => p?.items || []) };
+      });
+      vision = await visionBalloons({ svc, settings, tenantId: ctx.tenantId, bytes, mime, pages: visionPages, labels, deadlineAt });
+      for (const n of visionNos) add(n, { callouts: vision.callouts.filter((c) => c.page_no === n) });
     }
     const callouts = [...byPage.values()].flatMap((x) => x.callouts);
     const located = new Set([...byPage.values()].flatMap((x) => [...x.located]));
@@ -351,7 +374,8 @@ export default async function handler(req, res) {
     if (gun) reasons.push(gun.reason);
     if (labelSet.size && coverage < LOW_COVERAGE) reasons.push("low_coverage");
     if (ocrRuns.some((o) => o.error)) reasons.push("ocr_failed");
-    const ocrCost = ocrRuns.reduce((a, o) => a + (o.cost_usd || 0), 0);
+    if (vision?.error) reasons.push("vision_failed");
+    const callCost = ocrRuns.reduce((a, o) => a + (o.cost_usd || 0), 0) + (vision?.cost_usd || 0);
     const detail = {
       source: !ocrRuns.length ? "text_layer" : pages.length ? "text_layer+ocr" : "ocr",
       page_count: total,
@@ -369,7 +393,8 @@ export default async function handler(req, res) {
       bom_asset_id: ownAsset,
       run_reused: reused,
       ...(ocrRuns.length ? { ocr: ocrRuns } : {}),
-      cost_usd: cost == null && !ocrCost ? null : Math.round(((cost || 0) + ocrCost) * 1e4) / 1e4,
+      ...(vision ? { vision: vision.error === "not_configured" ? [{ error: "not_configured" }] : vision.runs } : {}),
+      cost_usd: cost == null && !callCost ? null : Math.round(((cost || 0) + callCost) * 1e4) / 1e4,
     };
     const status = reasons.length || counts.needs_review ? "needs_review" : "indexed";
     return finish(status, detail, {

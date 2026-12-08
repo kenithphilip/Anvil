@@ -14,8 +14,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Banner, Btn, Card, Chip } from "../lib/primitives";
 import { Icon } from "../lib/icons";
 import { AnvilBackend } from "../lib/api";
-import { canDo } from "../lib/rbac";
+import { canDo, isAdmin } from "../lib/rbac";
 import { DrawingViewer } from "./DrawingViewer";
+import { DrawingVisionCard } from "./DrawingVisionCard";
 
 const KINDS: { id: string; label: string; accept: string }[] = [
   { id: "eg_sheet",   label: "EG sheet (PDF)",     accept: ".pdf,.zip" },
@@ -330,6 +331,8 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
               </div>
             ))}
         </Card>
+
+        {isAdmin() && <DrawingVisionCard />}
 
         {viewer && (
           <DrawingViewer drawing={viewer.drawing} review={viewer.review}

@@ -12,6 +12,8 @@ const H = vi.hoisted(() => ({
   ctx: null, tables: {}, pages: [], pageCount: 1, extract: null, runs: 0, runParams: null,
   // G-7 OCR stubs: the pages each call returns, the calls, the budget.
   ocrPages: () => [], ocrCalls: [], ocrError: null, budgetOk: true, recorded: [], chunked: null,
+  // G-8 vision stubs: tenant settings, the Gemini answer, the calls.
+  settings: {}, gemini: null, geminiCalls: [],
 }));
 
 const makeSvc = () => ({
@@ -62,7 +64,7 @@ vi.mock("../api/_lib/cors.js", () => ({
 vi.mock("../api/_lib/auth.js", async (importOriginal) => ({ ...(await importOriginal()), resolveContext: async () => H.ctx }));
 vi.mock("../api/_lib/supabase.js", () => ({ serviceClient: () => makeSvc() }));
 vi.mock("../api/_lib/audit.js", () => ({ recordAudit: async () => {}, recordEvent: async () => {} }));
-vi.mock("../api/_lib/stripe-client.js", () => ({ tenantSettings: async () => ({}) }));
+vi.mock("../api/_lib/stripe-client.js", () => ({ tenantSettings: async () => H.settings }));
 vi.mock("../api/_lib/docai/run.js", () => ({
   // The real pipeline stores its run; the index reuses it on a re-index.
   runExtractionPipeline: async (params) => {
@@ -91,7 +93,13 @@ vi.mock("../api/_lib/mistral.js", () => ({
 vi.mock("../api/_lib/cost_guard.js", () => ({
   allowedToCall: async () => (H.budgetOk ? { allowed: true } : { allowed: false, reason: "over_daily_budget" }),
   recordCall: async (_svc, x) => { H.recorded.push(x); },
+  __consts__: { DEFAULT_COST_USD: { gemini: 0.0035 } },
 }));
+vi.mock("../api/_lib/gemini.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  callGemini: async (args) => { H.geminiCalls.push(args); return H.gemini(args); },
+}));
+vi.mock("../api/_lib/docai/gemini.js", async (importOriginal) => ({ ...(await importOriginal()), geminiApiKey: (s) => s?.gemini_key || null }));
 
 import indexRoute from "../api/spare_matrix/drawings/index.js";
 import calloutsRoute from "../api/spare_matrix/drawings/callouts.js";
@@ -147,6 +155,9 @@ const seed = () => {
   H.budgetOk = true;
   H.recorded = [];
   H.chunked = null;
+  H.settings = {};
+  H.gemini = null;
+  H.geminiCalls = [];
   H.tables = {
     spare_matrix_rows: [
       { id: "g1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", bom_asset_id: "a1" },
@@ -456,5 +467,53 @@ describe("GET /spare_matrix/drawings/callouts", () => {
     expect(res._json.callouts.length).toBe(callouts().length - 1);
     expect(res._json.callouts.every((c) => c.tenant_id === TENANT)).toBe(true);
     expect((await get({ drawing_id: "nope" }))._status).toBe(404);
+  });
+});
+
+// G-8: a page still under 60 % after OCR goes to the vision model, only when
+// the tenant turned the switch on.
+describe("POST /spare_matrix/drawings/index (G-8 vision)", () => {
+  // The balloons are drawn as lines, and OCR reads only the parts list.
+  const lowPage = () => {
+    H.pages = [{ ...drawingPage(), items: drawingPage().items.slice(4) }];
+    H.ocrPages = (pageNos) => pageNos.map((n) => ocrDrawingPage(n - 1, "GUN-12", false));
+  };
+  const geminiSays = (balloonList) => {
+    H.gemini = async () => ({ ok: true, model: "gemini-test", data: { candidates: [{ content: { parts: [{ text: JSON.stringify({ balloons: balloonList }) }] } }] } });
+  };
+
+  it("adds the labels vision finds, and every vision box goes to review", async () => {
+    lowPage();
+    H.settings = { drawing_vision_enabled: true, gemini_key: "k" };
+    // Balloon 2 sits at x 300..306, y 150..160 on the 1000 x 700 page; 9 is not in the parts list.
+    geminiSays([{ label: "2", box_2d: [200, 295, 240, 312] }, { label: "03", box_2d: [440, 245, 480, 262] }, { label: "9", box_2d: [10, 10, 20, 20] }]);
+    const res = await post({ id: "w1" });
+    expect(H.geminiCalls).toHaveLength(1);
+    expect(H.geminiCalls[0].messages[0].content[0].type).toBe("document");
+    expect(balloons().map((c) => [c.label, c.source, c.detect_score, c.link_status])).toEqual([
+      ["2", "vision", 0.6, "needs_review"], ["3", "vision", 0.6, "needs_review"],
+    ]);
+    const b2 = balloons()[0].bbox;
+    expect([b2.x0, b2.y0, b2.x1, b2.y1].map(Math.round)).toEqual([295, 140, 312, 168]);
+    expect(res._json.index_status).toBe("needs_review");
+    expect(res._json.index_detail).toMatchObject({ coverage: 0.667, vision: [{ page: 1, found: 2, cost_usd: 0.0035 }], cost_usd: 0.0275 });
+  });
+
+  it("never calls vision with the switch off", async () => {
+    lowPage();
+    H.settings = { gemini_key: "k" };
+    const res = await post({ id: "w1" });
+    expect(H.geminiCalls).toHaveLength(0);
+    expect(balloons()).toHaveLength(0);
+    expect(res._json.index_detail.vision).toBeUndefined();
+  });
+
+  it("says so when the switch is on and no Gemini key is set", async () => {
+    lowPage();
+    H.settings = { drawing_vision_enabled: true };
+    const res = await post({ id: "w1" });
+    expect(H.geminiCalls).toHaveLength(0);
+    expect(res._json.index_detail.reasons).toEqual(expect.arrayContaining(["low_coverage", "vision_failed"]));
+    expect(res._json.index_detail.vision).toEqual([{ error: "not_configured" }]);
   });
 });

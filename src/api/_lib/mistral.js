@@ -54,50 +54,35 @@ const normalizePage = (page, index) => {
   };
 };
 
-// Bet 1: default model bumped to mistral-ocr-3 (released Dec 2025).
-// Per https://mistral.ai/news/mistral-ocr-3 :
-//   - $2 / 1k pages standard, $1 / 1k pages batch (50% off)
-//   - 79.75 OmniDocBench, 88.9% handwriting, 96.6% tables
-//   - 35+ languages incl. Hindi/Chinese/Arabic/Cyrillic
-//
-// `opts.batch === true` switches the call to the /v1/ocr/batch
-// endpoint for the 50% discount on non-realtime traffic.
-const DEFAULT_OCR_MODEL = "mistral-ocr-3";
-// include_blocks needs OCR 4 or newer; "latest" points there.
+// Every caller (PO OCR layer, document OCR, gun drawings) needs text with
+// block boxes, and the response carries text only in blocks (page markdown is
+// not read). So every request is the documented one: a data-URI document,
+// include_blocks on an OCR 4 or newer model ("latest" points there), block
+// confidences, and the realtime endpoint. There is no synchronous
+// /v1/ocr/batch endpoint (Mistral batch is an async job API), and the old
+// document_base64 / bbox_format / mistral-ocr-3 request was not documented.
+// MISTRAL_OCR_MODEL is not read: Bet 1 set it to an OCR 3 id, which rejects
+// include_blocks. opts.blocks and opts.batch are accepted and ignored.
 const BLOCKS_OCR_MODEL = "mistral-ocr-latest";
 const REALTIME_OCR_URL = "https://api.mistral.ai/v1/ocr";
-const BATCH_OCR_URL    = "https://api.mistral.ai/v1/ocr/batch";
 
-// opts.blocks: ask for block boxes (gun drawings, G-7). The request then uses
-// the documented data-URI document, an OCR 4 model, block confidences, and
-// the realtime endpoint (the docs do not say the batch endpoint takes blocks).
-export const ocrDocument = async ({ buffer, filename, mimeType, opts }) => {
+export const ocrDocument = async ({ buffer, mimeType, opts }) => {
   const apiKey = resolveMistralKey(opts);
   if (!apiKey) throw new Error("Mistral API key not set (tenant docai_mistral_api_key_enc or MISTRAL_API_KEY env)");
-  const blocks = opts?.blocks === true;
-  const model = (opts && opts.model)
-    || (blocks ? process.env.MISTRAL_OCR_BLOCKS_MODEL || BLOCKS_OCR_MODEL : null)
-    || process.env.MISTRAL_OCR_MODEL
-    || DEFAULT_OCR_MODEL;
-  const useBatch = opts?.batch === true && !blocks;
-  const ocrUrl = useBatch ? BATCH_OCR_URL : REALTIME_OCR_URL;
+  const model = (opts && opts.model) || process.env.MISTRAL_OCR_BLOCKS_MODEL || BLOCKS_OCR_MODEL;
   const headers = {
     "Content-Type": "application/json",
     "Authorization": "Bearer " + apiKey,
   };
   const isImage = String(mimeType || "").startsWith("image/");
   const dataUri = "data:" + (mimeType || "application/pdf") + ";base64," + arrayBufferToBase64(buffer);
-  const document = !blocks
-    ? { type: "document_base64", document_name: filename || "document", document_base64: arrayBufferToBase64(buffer) }
-    : isImage ? { type: "image_url", image_url: dataUri } : { type: "document_url", document_url: dataUri };
-  const body = JSON.stringify(blocks
-    ? { model, document, include_image_base64: false, include_blocks: true, confidence_scores_granularity: "block" }
-    : { model, document, include_image_base64: false, bbox_format: "xyxy" });
+  const document = isImage ? { type: "image_url", image_url: dataUri } : { type: "document_url", document_url: dataUri };
+  const body = JSON.stringify({ model, document, include_image_base64: false, include_blocks: true, confidence_scores_granularity: "block" });
   let lastErr = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
     let resp;
     try {
-      resp = await safeFetch(ocrUrl, { method: "POST", headers, body });
+      resp = await safeFetch(REALTIME_OCR_URL, { method: "POST", headers, body });
     } catch (networkErr) {
       lastErr = new Error("Mistral network error: " + networkErr.message);
       if (attempt < 3) { await sleep(Math.min(8000, 600 * Math.pow(2, attempt - 1))); continue; }
@@ -109,6 +94,9 @@ export const ocrDocument = async ({ buffer, filename, mimeType, opts }) => {
       continue;
     }
     const text = await resp.text();
+    // Mistral's error bodies have no "error" key, so without this a rejected
+    // request read as zero pages and the OCR failed with no reason given.
+    if (resp.status >= 400) throw new Error("Mistral OCR HTTP " + resp.status + ": " + text.slice(0, 300));
     let parsed;
     try { parsed = JSON.parse(text); }
     catch (_) { throw new Error("Mistral returned non-JSON (status " + resp.status + "): " + text.slice(0, 300)); }
@@ -119,7 +107,6 @@ export const ocrDocument = async ({ buffer, filename, mimeType, opts }) => {
       raw: parsed,
       model: parsed.model || model,
       mimeType: mimeType || null,
-      batch: useBatch,
     };
   }
   throw lastErr || new Error("Mistral OCR failed after retries");

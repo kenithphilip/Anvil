@@ -95,10 +95,16 @@ describe("ocrDocument with blocks", () => {
     expect(H.calls[0].body.document.image_url.startsWith("data:image/png;base64,")).toBe(true);
   });
 
-  it("leaves the existing request (no blocks) as it was", async () => {
-    await ocrDocument({ buffer: Buffer.from("%PDF"), mimeType: "application/pdf", opts: { batch: true } });
-    expect(H.calls[0].url).toBe("https://api.mistral.ai/v1/ocr/batch");
-    expect(H.calls[0].body).toMatchObject({ model: "mistral-ocr-3", bbox_format: "xyxy", document: { type: "document_base64" } });
-    expect(H.calls[0].body.include_blocks).toBeUndefined();
+  it("sends the same documented request without opts.blocks, and ignores opts.batch and MISTRAL_OCR_MODEL", async () => {
+    vi.stubEnv("MISTRAL_OCR_MODEL", "mistral-ocr-3");
+    await ocrDocument({ buffer: Buffer.from("%PDF"), filename: "po.pdf", mimeType: "application/pdf", opts: { batch: true } });
+    expect(H.calls[0].url).toBe("https://api.mistral.ai/v1/ocr");
+    expect(H.calls[0].body).toEqual({
+      model: "mistral-ocr-latest",
+      document: { type: "document_url", document_url: "data:application/pdf;base64," + Buffer.from("%PDF").toString("base64") },
+      include_image_base64: false,
+      include_blocks: true,
+      confidence_scores_granularity: "block",
+    });
   });
 });

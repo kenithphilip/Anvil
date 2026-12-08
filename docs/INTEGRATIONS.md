@@ -38,8 +38,8 @@ field-to-region citations for the evidence viewer.
 Setup:
 1. Create a key at https://console.mistral.ai.
 2. Set `MISTRAL_API_KEY`.
-3. Optional: override the model with `MISTRAL_OCR_MODEL` (default
-   `mistral-ocr-latest`).
+3. Optional: override the model with `MISTRAL_OCR_BLOCKS_MODEL` (default
+   `mistral-ocr-latest`; it must be OCR 4 or newer, because every request asks for blocks).
 
 Smoke test: upload a scanned PDF order, click **Run server OCR + bboxes**.
 The Evidence Viewer should highlight bboxes on the rendered PDF page.

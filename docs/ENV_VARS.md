@@ -71,7 +71,7 @@ gracefully degrade when unset.
 | Variable | Activates | Falls back to |
 | --- | --- | --- |
 | `MISTRAL_API_KEY` | server-side OCR with bbox provenance | text-only OCR via the legacy frontend Tesseract pipeline |
-| `MISTRAL_OCR_MODEL` (default `mistral-ocr-latest`) | OCR model selection | the default |
+| `MISTRAL_OCR_BLOCKS_MODEL` (default `mistral-ocr-latest`, OCR 4 or newer) | OCR model selection | the default |
 | `FX_PROVIDER_URL` (default `https://frankfurter.dev`) | FX rate source | Frankfurter (free, no key) |
 | `CLAMAV_URL` | live malware scanning of uploads | deterministic-only guards (size, count, nesting, exe, macro hint, ZIP bomb) |
 | `CLAMAV_TOKEN` | bearer auth for ClamAV proxy | unauthenticated ClamAV |

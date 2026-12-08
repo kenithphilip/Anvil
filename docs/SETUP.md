@@ -194,7 +194,7 @@ You should see at least your email with role `admin` and status
    | Variable | Used by | Notes |
    | --- | --- | --- |
    | `MISTRAL_API_KEY` | `/api/documents/ocr` | enables server OCR with bbox provenance |
-   | `MISTRAL_OCR_MODEL` | `/api/documents/ocr` | defaults to `mistral-ocr-latest` |
+   | `MISTRAL_OCR_BLOCKS_MODEL` | `/api/documents/ocr`, PO OCR, gun drawings | defaults to `mistral-ocr-latest`; must be OCR 4 or newer |
    | `FX_PROVIDER_URL` | `/api/fx/cron`, `/api/admin/fx_rates` | defaults to `https://api.frankfurter.app` |
    | `CLAMAV_URL` | `/api/documents/scan` | only needed for live malware scanning |
    | `CLAMAV_TOKEN` | `/api/documents/scan` | bearer token for ClamAV proxy |
@@ -247,7 +247,7 @@ Each is independent. Set the env var(s), redeploy, done.
 
 ### Mistral OCR
 
-`MISTRAL_API_KEY` and optionally `MISTRAL_OCR_MODEL`. After setting, the
+`MISTRAL_API_KEY` and optionally `MISTRAL_OCR_BLOCKS_MODEL`. After setting, the
 **Run server OCR + bboxes** button on the order overview becomes functional.
 
 ### ClamAV

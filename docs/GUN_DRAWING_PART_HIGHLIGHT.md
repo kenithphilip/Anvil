@@ -1,6 +1,7 @@
 # Gun drawings: find a part and see it highlighted
 
-Design document, 2026-12-08. Docs only. Nothing is built.
+Design document, 2026-12-08. Docs only. Nothing is built. Decisions
+accepted 2026-12-08 (section 11).
 
 - **Base.** `main` at `d91fd688` (#646). File references are `path:line` at
   that commit. Migration references are `NNN:line`.
@@ -9,7 +10,7 @@ Design document, 2026-12-08. Docs only. Nothing is built.
   or from the item master) and sees it highlighted on the drawing. Drawings
   arrive in bulk as PDF, like the gun part-list BOMs arrive in bulk as Excel,
   and also as other 2D formats.
-- **Names used here.** PRs are G-1 to G-11. Owner decisions are GD-1 to GD-12.
+- **Names used here.** PRs are G-1 to G-11. Owner decisions are GD-1 to GD-12, all accepted on 2026-12-08.
   Side findings are SF-1 to SF-6.
 - **Migrations.** This design uses 275, 276 and 277. The highest number in an
   open PR is 270 (#640). The SO agent audit (#645) says its migrations start at
@@ -625,9 +626,12 @@ full feature for text PDFs.
 
 ---
 
-## 11. Open decisions (each with a recommended default)
+## 11. Owner decisions
 
-| ID | Decision | Default |
+All twelve were accepted as the recommended default on 2026-12-08. The
+build follows this table.
+
+| ID | Decision | Accepted |
 |---|---|---|
 | GD-1 | Show unconfirmed links? | No. Show `auto` and `confirmed` only. A **Show unconfirmed** switch draws `needs_review` with a dashed outline and the word "unconfirmed". |
 | GD-2 | Auto-accept threshold | 0.85 with no conflict. Raise it if the golden set shows wrong auto links. |

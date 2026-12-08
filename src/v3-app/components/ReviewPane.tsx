@@ -336,7 +336,7 @@ const FieldGroupSection: React.FC<{
 // corrupt PDF, etc.) and lets the parent fall back to the opaque
 // native <embed>. Localised so other parts of the workspace never
 // see the boundary.
-class PdfErrorBoundary extends React.Component<
+export class PdfErrorBoundary extends React.Component<
   { onError: () => void; children: React.ReactNode },
   { errored: boolean }
 > {

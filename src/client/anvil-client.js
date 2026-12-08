@@ -1665,6 +1665,8 @@
       // blocks of a staged file with no clear gun ({ id, mode: "identify" }).
       index: async (payload) => apiFetch("/api/spare_matrix/drawings/index", { method: "POST", body: payload || {} }),
       callouts: async (drawingId) => apiFetch("/api/spare_matrix/drawings/callouts?drawing_id=" + encodeURIComponent(drawingId)),
+      // G-5 review: { id, link_status | part_no | bbox } or { drawing_id, create | confirm_all }.
+      calloutsUpdate: async (payload) => apiFetch("/api/spare_matrix/drawings/callouts/update", { method: "POST", body: payload || {} }),
     },
   };
 

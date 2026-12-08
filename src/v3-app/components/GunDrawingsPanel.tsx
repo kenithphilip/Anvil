@@ -15,6 +15,7 @@ import { Banner, Btn, Card, Chip } from "../lib/primitives";
 import { Icon } from "../lib/icons";
 import { AnvilBackend } from "../lib/api";
 import { canDo } from "../lib/rbac";
+import { DrawingViewer } from "./DrawingViewer";
 
 const KINDS: { id: string; label: string; accept: string }[] = [
   { id: "eg_sheet",   label: "EG sheet (PDF)",     accept: ".pdf,.zip" },
@@ -75,6 +76,7 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const [linkGun, setLinkGun] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
+  const [viewer, setViewer] = useState<{ drawing: any; review: boolean } | null>(null);
 
   const load = async (): Promise<any[]> => {
     try {
@@ -85,10 +87,11 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   };
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [matrixId]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    // With the viewer open, Escape belongs to the viewer.
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !viewer) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, viewer]);
 
   const staged = rows.filter((r) => r.status === "staged");
   const committed = rows.filter((r) => r.status === "committed");
@@ -191,7 +194,9 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const byGun = useMemo(() => {
     const m = new Map<string, any[]>();
     for (const r of committed) { const g = r.gun_no || "—"; const a = m.get(g); if (a) a.push(r); else m.set(g, [r]); }
-    return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    // Guns with links to review come first (section 5.4).
+    const open = (ds: any[]) => ds.some((d) => d.index_status === "needs_review") ? 0 : 1;
+    return Array.from(m.entries()).sort((a, b) => (open(a[1]) - open(b[1])) || a[0].localeCompare(b[0]));
   }, [committed]);
 
   return (
@@ -313,12 +318,21 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
                   <span key={d.id + "-ix"} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}
                     title={d.index_detail?.message || d.index_detail?.reason || ""}>
                     <Chip k={INDEX_CHIP[d.index_status] || "ghost"}>{KIND_LABEL[d.kind]} {indexLabel(d)}</Chip>
+                    {canDownload && <Btn sm kind="ghost" onClick={() => setViewer({ drawing: d, review: false })}>view</Btn>}
+                    {canDownload && canIndex && d.index_status === "needs_review" && (
+                      <Btn sm kind="primary" onClick={() => setViewer({ drawing: d, review: true })}>review</Btn>
+                    )}
                     {canIndex && <Btn sm kind="ghost" disabled={busy} onClick={() => reindex(d)}>{d.index_status === "not_indexed" ? "index" : "re-index"}</Btn>}
                   </span>
                 ))}
               </div>
             ))}
         </Card>
+
+        {viewer && (
+          <DrawingViewer drawing={viewer.drawing} review={viewer.review}
+            onClose={() => setViewer(null)} onChanged={load} />
+        )}
 
         <Card title="Upload track">
           {rows.length === 0 ? <div className="mono-sm" style={{ opacity: 0.6 }}>No uploads yet.</div> : (

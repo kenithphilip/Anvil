@@ -53,7 +53,15 @@ export interface EvidenceBbox {
     x0: number; y0: number; x1: number; y1: number;
     page_width: number; page_height: number;
   } | null;
+  /** Per-row outline colour; wins over colourForField. */
+  colour?: string;
+  /** Dashed outline, e.g. for an unconfirmed gun-drawing callout. */
+  dashed?: boolean;
 }
+
+/** A box a person drew, in page units at scale 1 with rotation applied
+ * (the same units as EvidenceBbox.bbox). */
+export type DrawnBox = { x0: number; y0: number; x1: number; y1: number; page_width: number; page_height: number };
 
 export interface PdfPagePreviewProps {
   url: string;
@@ -68,12 +76,15 @@ export interface PdfPagePreviewProps {
   /** Map a field path to a colour token (e.g. "var(--accent-2)").
    * The rect's stroke uses this; falls back to ink-4 when missing. */
   colourForField?: (fieldPath: string) => string;
+  /** When set, dragging on a page draws a box and reports it here instead
+   * of selecting text. */
+  onDrawBox?: (pageNumber: number, box: DrawnBox) => void;
 }
 
 const DEFAULT_COLOUR = "var(--ink-4)";
 
 const PdfPagePreview: React.FC<PdfPagePreviewProps> = ({
-  url, filename, evidenceRows, scale, colourForField,
+  url, filename, evidenceRows, scale, colourForField, onDrawBox,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(0);
@@ -204,14 +215,23 @@ const PdfPagePreview: React.FC<PdfPagePreviewProps> = ({
   // without the operator hunting for it. No-op when the field has no
   // rendered rect (e.g. its page has not painted yet, or the line has
   // no usable evidence geometry).
-  useEffect(() => {
-    if (!selectedField || !containerRef.current) return;
-    const safe = selectedField.replace(/["\\]/g, "\\$&");
+  // A selection made before its page has painted (the viewer opening on a
+  // part) stays pending, and each page that finishes rendering tries again.
+  const pendingScroll = useRef<string | null>(null);
+  const tryScroll = useCallback(() => {
+    const fp = pendingScroll.current;
+    if (!fp || !containerRef.current) return;
+    const safe = fp.replace(/["\\]/g, "\\$&");
     const el = containerRef.current.querySelector(`[data-field-path="${safe}"]`);
     if (el && typeof (el as HTMLElement).scrollIntoView === "function") {
       (el as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+      pendingScroll.current = null;
     }
-  }, [selectedField]);
+  }, []);
+  useEffect(() => {
+    pendingScroll.current = selectedField;
+    tryScroll();
+  }, [selectedField, tryScroll]);
 
   // Measure container width so pages render at fit-to-width by
   // default. Re-measures on container resize via ResizeObserver
@@ -321,6 +341,8 @@ const PdfPagePreview: React.FC<PdfPagePreviewProps> = ({
                 scale={effective}
                 evidence={evidenceByPage[pageNumber] || []}
                 colourForField={colourForField}
+                onRendered={tryScroll}
+                onDrawBox={onDrawBox}
               />
             ))}
           </Document>
@@ -336,10 +358,14 @@ interface PdfPageWithOverlayProps {
   scale?: number;
   evidence: EvidenceBbox[];
   colourForField?: (fieldPath: string) => string;
+  onRendered?: () => void;
+  onDrawBox?: (pageNumber: number, box: DrawnBox) => void;
 }
 
+const MIN_DRAG_PX = 4;
+
 const PdfPageWithOverlay: React.FC<PdfPageWithOverlayProps> = ({
-  pageNumber, width, scale, evidence, colourForField,
+  pageNumber, width, scale, evidence, colourForField, onRendered, onDrawBox,
 }) => {
   const { hoveredField, selectedField, setHoveredField, setSelectedField } = useReviewPaneSelection();
   const pageWrapRef = useRef<HTMLDivElement | null>(null);
@@ -359,6 +385,26 @@ const PdfPageWithOverlay: React.FC<PdfPageWithOverlayProps> = ({
 
   const renderedSize = rendered;
   const drift = rendered ? (scale || 1) / (rendered.at || 1) : 1;
+  useEffect(() => { if (rendered) onRendered?.(); }, [rendered, onRendered]);
+
+  // Page size in PDF units at scale 1, rotation applied: the units of
+  // EvidenceBbox.bbox, so a drawn box converts straight into them.
+  const [units, setUnits] = useState<{ w: number; h: number } | null>(null);
+  const onLoadSuccess = useCallback((page: any) => {
+    const vp = page?.getViewport?.({ scale: 1 });
+    if (vp?.width > 0 && vp?.height > 0) setUnits({ w: vp.width, h: vp.height });
+  }, []);
+  // Drag in viewBox units (the canvas size the rects are computed in).
+  // The ref holds the live drag so a fast pointer up never reads a stale render.
+  type Drag = { x0: number; y0: number; x1: number; y1: number };
+  const [drag, setDragState] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const setDrag = (d: Drag | null) => { dragRef.current = d; setDragState(d); };
+  const toLocal = (e: React.PointerEvent) => {
+    const r = pageWrapRef.current!.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (renderedSize!.w / r.width), y: (e.clientY - r.top) * (renderedSize!.h / r.height) };
+  };
+  const drawing = !!(onDrawBox && renderedSize && units);
 
   return (
     <div className="rp-pdf-page-wrap" ref={pageWrapRef} data-page-number={pageNumber}>
@@ -374,8 +420,38 @@ const PdfPageWithOverlay: React.FC<PdfPageWithOverlayProps> = ({
         renderTextLayer
         renderAnnotationLayer={false}
         onRenderSuccess={onRenderSuccess}
+        onLoadSuccess={onLoadSuccess}
       />
-      {renderedSize && evidence.length > 0 && (
+      {drawing && (
+        <div
+          className="rp-pdf-draw"
+          aria-label={`Draw a box on page ${pageNumber}`}
+          style={{ position: "absolute", inset: 0, cursor: "crosshair", zIndex: 3, touchAction: "none" }}
+          onPointerDown={(e) => {
+            (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+            const p = toLocal(e);
+            setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+          }}
+          onPointerMove={(e) => { const d = dragRef.current; if (d) { const p = toLocal(e); setDrag({ ...d, x1: p.x, y1: p.y }); } }}
+          onPointerCancel={() => setDrag(null)}
+          onPointerUp={(e) => {
+            const start = dragRef.current;
+            setDrag(null);
+            if (!start) return;
+            const p = toLocal(e);
+            const d = { ...start, x1: p.x, y1: p.y };
+            if (Math.abs(d.x1 - d.x0) < MIN_DRAG_PX || Math.abs(d.y1 - d.y0) < MIN_DRAG_PX) return;
+            const kx = units!.w / renderedSize!.w;
+            const ky = units!.h / renderedSize!.h;
+            onDrawBox!(pageNumber, {
+              x0: Math.min(d.x0, d.x1) * kx, y0: Math.min(d.y0, d.y1) * ky,
+              x1: Math.max(d.x0, d.x1) * kx, y1: Math.max(d.y0, d.y1) * ky,
+              page_width: units!.w, page_height: units!.h,
+            });
+          }}
+        />
+      )}
+      {renderedSize && (evidence.length > 0 || drag) && (
         <svg
           className="rp-pdf-overlay"
           // Rendered px follow the live scale; the viewBox stays in the units the
@@ -396,14 +472,14 @@ const PdfPageWithOverlay: React.FC<PdfPageWithOverlayProps> = ({
             const w = (x1 - x0) * sx;
             const h = (y1 - y0) * sy;
             const fp = row.field_path || "";
-            const colour = (fp && colourForField?.(fp)) || DEFAULT_COLOUR;
+            const colour = row.colour || (fp && colourForField?.(fp)) || DEFAULT_COLOUR;
             const isActive = !!fp && (fp === hoveredField || fp === selectedField);
             return (
               <rect
                 key={row.id}
                 x={x} y={y} width={w} height={h}
                 className={"rp-bbox-rect" + (isActive ? " is-active" : "")}
-                style={{ stroke: colour }}
+                style={{ stroke: colour, strokeDasharray: row.dashed ? "5 3" : undefined }}
                 data-field-path={fp || undefined}
                 // "stroke", not "all": the rect sits ABOVE the text layer, so
                 // capturing its whole interior would swallow the mousedown that
@@ -422,6 +498,13 @@ const PdfPageWithOverlay: React.FC<PdfPageWithOverlayProps> = ({
               </rect>
             );
           })}
+          {drag && (
+            <rect
+              x={Math.min(drag.x0, drag.x1)} y={Math.min(drag.y0, drag.y1)}
+              width={Math.abs(drag.x1 - drag.x0)} height={Math.abs(drag.y1 - drag.y0)}
+              className="rp-bbox-rect is-active" pointerEvents="none"
+            />
+          )}
         </svg>
       )}
     </div>

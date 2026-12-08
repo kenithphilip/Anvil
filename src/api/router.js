@@ -295,6 +295,8 @@ import spareMatrixDrawingsList   from "./spare_matrix/drawings/list.js";
 import spareMatrixDrawingsUpdate from "./spare_matrix/drawings/update.js";
 import spareMatrixDrawingsCommit from "./spare_matrix/drawings/commit.js";
 import spareMatrixDrawingsDownload from "./spare_matrix/drawings/download.js";
+import spareMatrixDrawingsIndex from "./spare_matrix/drawings/index.js";
+import spareMatrixDrawingsCallouts from "./spare_matrix/drawings/callouts.js";
 import failureEventsIndex      from "./failure_events/index.js";
 import fmecaIndex              from "./fmeca/index.js";
 import receiptsIndex           from "./receipts/index.js";
@@ -1141,6 +1143,8 @@ const STATIC_ROUTES = {
   "/spare_matrix/drawings/update":  spareMatrixDrawingsUpdate,
   "/spare_matrix/drawings/commit":  spareMatrixDrawingsCommit,
   "/spare_matrix/drawings/download": spareMatrixDrawingsDownload,
+  "/spare_matrix/drawings/index":   spareMatrixDrawingsIndex,
+  "/spare_matrix/drawings/callouts": spareMatrixDrawingsCallouts,
   "/spare_matrix":                  spareMatrixIndex,
   "/failure_events":                failureEventsIndex,
   "/fmeca":                         fmecaIndex,

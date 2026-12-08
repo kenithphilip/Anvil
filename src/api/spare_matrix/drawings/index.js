@@ -15,8 +15,12 @@
 //   sets the gun (one found), lists the candidates (several), or changes
 //   nothing (none). No LLM call.
 //
-// Scanned PDFs and images get index_status 'unsupported', reason 'needs_ocr',
-// until G-7. Other formats get reason 'format'.
+// G-7: scanned pages and images go to OCR with block boxes (drawing-ocr.js)
+// before the run, and the run reads that text, so a page is read once. A text
+// page with a parts list and balloon coverage under 60 % goes to OCR after
+// detection, and OCR adds the labels the text layer missed. 'identify' reads
+// page 1 through OCR when the file has no text layer. DXF, DWG and STEP get
+// reason 'format'.
 
 import { applyCors, handlePreflight, json, readBody, sendError } from "../../_lib/cors.js";
 import { resolveContext, requirePermission, requireAction } from "../../_lib/auth.js";
@@ -31,6 +35,7 @@ import { loadSupersessionMap, resolveReplacement } from "../../_lib/part-superse
 import { resolveGunAssets } from "../../_lib/gun-asset-link.js";
 import { normGun } from "../../_lib/gun-drawing-match.js";
 import { normPart } from "../../_lib/line-compare.js";
+import { ocrDrawing, ocrPage, ocrText } from "../../_lib/drawing-ocr.js";
 import {
   normLabel, partsListArea, detectBalloons, linkCallouts, lowerScoreWins,
   lineBlocks, growRowsToTable, gunsNamedOnPages, gunCheck,
@@ -90,7 +95,7 @@ export default async function handler(req, res) {
       if (row.status !== "staged" || !["unmatched", "ambiguous"].includes(row.match_status)) {
         return json(res, 400, { error: { message: "Read title blocks works on staged files with no clear gun." } });
       }
-      if (row.format !== "pdf" || !row.document_id) return json(res, 400, { error: { message: "Read title blocks works on PDF files only." } });
+      if (!["pdf", "image"].includes(row.format) || !row.document_id) return json(res, 400, { error: { message: "Read title blocks works on PDF and image files only." } });
     } else {
       if (row.status !== "committed") return json(res, 400, { error: { message: "Commit the drawing before indexing it." } });
       // select("*") has no index_status on a database without migration 275;
@@ -110,8 +115,9 @@ export default async function handler(req, res) {
       return json(res, 200, { drawing: upd.data, index_status: indexStatus, index_detail: detail });
     };
 
-    if (row.format !== "pdf" || !row.document_id) {
-      return finish("unsupported", { reason: row.format === "image" ? "needs_ocr" : "format", format: row.format || null });
+    const isImage = row.format === "image";
+    if ((row.format !== "pdf" && !isImage) || !row.document_id) {
+      return finish("unsupported", { reason: "format", format: row.format || null });
     }
 
     // Scan gate: the bytes go to a parser and an LLM (as documents/ocr.js).
@@ -146,15 +152,31 @@ export default async function handler(req, res) {
       return finish("failed", { reason: "download_failed" });
     }
     const bytes = Buffer.from(await dl.data.arrayBuffer());
-    let pageCount = 0;
-    try { pageCount = await probePdfPageCount(bytes); } catch (_e) { pageCount = 0; }
-    const pages = (await extractTextItems({ bytes, maxPages: MAX_PAGES }))?.raw_pages || [];
+    const mime = isImage ? (doc.mime_type || "image/png") : "application/pdf";
+    let pageCount = isImage ? 1 : 0;
+    if (!isImage) try { pageCount = await probePdfPageCount(bytes); } catch (_e) { pageCount = 0; }
+    const pages = isImage ? [] : (await extractTextItems({ bytes, maxPages: MAX_PAGES }))?.raw_pages || [];
     const candidates = await gunCandidates(svc, ctx.tenantId, row.matrix_id);
-    const perPage = gunsNamedOnPages(pages, candidates);
+    const settings = await tenantSettings(svc, ctx.tenantId);
+
+    // OCR with block boxes; every call is listed in index_detail.ocr with its cost.
+    const ocrRuns = [];
+    const runOcr = async (pageNos) => {
+      const r = await ocrDrawing({ svc, settings, tenantId: ctx.tenantId, bytes, mime, filename: doc.filename || row.original_filename || null, pageNos: isImage ? [] : pageNos });
+      ocrRuns.push({ pages: r.ok ? r.page_nos : pageNos, cost_usd: r.cost_usd, model: r.model, ...(r.error ? { error: r.error } : {}) });
+      return r;
+    };
 
     if (mode === "identify") {
-      const found = [...new Set(perPage.flat())];
-      if (!found.length) return json(res, 200, { drawing: row, found });
+      let found = [...new Set(gunsNamedOnPages(pages, candidates).flat())];
+      let ocrError = null;
+      if (!found.length && !pages.length) {
+        // No text layer: read page 1 (the title block) through OCR.
+        const r = await runOcr([1]);
+        ocrError = r.error;
+        if (r.ok) found = [...new Set(gunsNamedOnPages(r.pages.map((p) => ocrPage(p, p.index)), candidates).flat())];
+      }
+      if (!found.length) return json(res, 200, { drawing: row, found, ...(ocrError ? { ocr_error: ocrError } : {}) });
       const detail = { ...(row.match_detail || {}), source: "title_block_text", candidates: found };
       let patch = { match_status: "ambiguous", match_detail: detail };
       if (found.length === 1) {
@@ -179,7 +201,23 @@ export default async function handler(req, res) {
     }
 
     if (pageCount > MAX_PAGES) return finish("unsupported", { reason: "too_many_pages", page_count: pageCount });
-    if (!pages.length) return finish("unsupported", { reason: "needs_ocr", page_count: pageCount });
+
+    // Scanned pages (no text layer) and images: OCR now, because the run needs their text.
+    const textNos = new Set(pages.map((p) => Number(p.index) + 1));
+    const total = isImage ? 1 : (pageCount || pages.length);
+    const scanNos = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !textNos.has(n));
+    const rawOcr = [];
+    const ocrPages = [];
+    if (scanNos.length) {
+      const r = await runOcr(scanNos);
+      if (r.ok) { rawOcr.push(...r.pages); ocrPages.push(...r.pages.map((p) => ocrPage(p, p.index))); }
+      else if (!pages.length) return finish("failed", { reason: "ocr_failed", message: r.error, page_count: total, ocr: ocrRuns });
+    }
+    if (!pages.length && !ocrPages.some((p) => p.items.length)) {
+      return finish("failed", { reason: "no_text", page_count: total, ocr: ocrRuns, cost_usd: ocrRuns.reduce((a, o) => a + (o.cost_usd || 0), 0) });
+    }
+    const allPages = [...pages, ...ocrPages].sort((a, b) => a.index - b.index);
+    const perPage = gunsNamedOnPages(allPages, candidates);
 
     // b. Title block and parts list: this file's earlier run, else a new one.
     let normalized = null;
@@ -198,9 +236,11 @@ export default async function handler(req, res) {
     }
     if (!normalized) {
       const result = await runExtractionPipeline({
-        ctx, svc, settings: await tenantSettings(svc, ctx.tenantId),
-        bytes, filename: doc.filename || row.original_filename || null, mime: "application/pdf", sourceType: "pdf",
+        ctx, svc, settings,
+        bytes, filename: doc.filename || row.original_filename || null, mime, sourceType: isImage ? "image" : "pdf",
         documentId: doc.id, kind: "assembly_bom", triggeredBy: ctx.user?.id || null,
+        // A file with no text layer: the run reads the OCR text above, not a second OCR.
+        hints: pages.length ? {} : { bodyText: ocrText(rawOcr) },
       });
       runId = result.runId || null;
       normalized = result.normalized;
@@ -211,19 +251,45 @@ export default async function handler(req, res) {
       }
     }
 
-    // c. Row boxes from the G-2 items, not the run's own _evidence (SF-1).
+    // c. Row boxes from the G-2 items (or OCR items), not the run's own _evidence (SF-1).
     const rows = normalized.lines.map(({ _evidence, ...l }) => l);
     stampEvidenceOnLines({ lines: rows }, {
-      raw_pages: pages.map((p) => ({ index: p.index, width: p.width, height: p.height, blocks: lineBlocks(p) })),
+      raw_pages: allPages.map((p) => ({ index: p.index, width: p.width, height: p.height, blocks: lineBlocks(p) })),
     });
-    growRowsToTable(rows, pages);
+    growRowsToTable(rows, allPages);
 
-    // d. Balloons, with the parts list as the dictionary.
+    // d. Balloons, with the parts list as the dictionary. OCR pages also
+    // exclude their table, header and footer blocks.
     const labels = rows.map((r) => r.balloon_no).filter((l) => l != null && String(l).trim());
-    const det = pages.map((p) => detectBalloons({ page: p, labels, exclude: [partsListArea(rows, Number(p.index) + 1)].filter(Boolean) }));
-    const callouts = det.flatMap((x) => x.callouts);
+    const detect = (p, source) => detectBalloons({
+      page: p, labels, source, exclude: [partsListArea(rows, Number(p.index) + 1), ...(p.exclude || [])].filter(Boolean),
+    });
+    const byPage = new Map(); // page_no -> { callouts, located }
+    const add = (pageNo, got) => {
+      const cur = byPage.get(pageNo) || { callouts: [], located: new Set() };
+      const fresh = got.callouts.filter((c) => !cur.located.has(c.label));
+      cur.callouts.push(...fresh);
+      for (const c of fresh) cur.located.add(c.label);
+      byPage.set(pageNo, cur);
+    };
+    for (const p of pages) add(Number(p.index) + 1, detect(p, "text_layer"));
+    for (const p of ocrPages) add(Number(p.index) + 1, detect(p, "ocr"));
     const labelSet = new Set(labels.map(normLabel));
-    const located = new Set(det.flatMap((x) => x.located));
+    const pageCoverage = (n) => (labelSet.size ? round3((byPage.get(n)?.located.size || 0) / labelSet.size) : 0);
+    // A text page with a parts list and few balloons: CAD SHX text is often
+    // drawn as lines, so OCR reads the labels the text layer missed.
+    const lowNos = pages.map((p) => Number(p.index) + 1).filter((n) => partsListArea(rows, n) && pageCoverage(n) < LOW_COVERAGE);
+    if (lowNos.length && labelSet.size) {
+      const r = await runOcr(lowNos);
+      if (r.ok) {
+        for (const raw of r.pages) {
+          const tp = pages.find((p) => p.index === raw.index);
+          add(raw.index + 1, detect(ocrPage(raw, raw.index, tp), "ocr"));
+        }
+      }
+    }
+    const callouts = [...byPage.values()].flatMap((x) => x.callouts);
+    const located = new Set([...byPage.values()].flatMap((x) => [...x.located]));
     const coverage = labelSet.size ? round3(located.size / labelSet.size) : 0;
 
     // e. Link against this gun's BOM, and against every other gun that uses
@@ -261,7 +327,7 @@ export default async function handler(req, res) {
         if (bl.error) throw new Error(bl.error.message);
         bomLines = bl.data || [];
       }
-      const out = linkCallouts({ callouts, partsListRows: rows, bomLines, supersessionMap, itemPartKeys, pages });
+      const out = linkCallouts({ callouts, partsListRows: rows, bomLines, supersessionMap, itemPartKeys, pages: allPages, rowSource: pages.length ? "text_layer" : "ocr" });
       linked = linked ? linked.map((c, i) => lowerScoreWins(c, out[i])) : out;
     }
 
@@ -284,23 +350,26 @@ export default async function handler(req, res) {
     const reasons = [];
     if (gun) reasons.push(gun.reason);
     if (labelSet.size && coverage < LOW_COVERAGE) reasons.push("low_coverage");
+    if (ocrRuns.some((o) => o.error)) reasons.push("ocr_failed");
+    const ocrCost = ocrRuns.reduce((a, o) => a + (o.cost_usd || 0), 0);
     const detail = {
-      source: "text_layer",
-      page_count: pageCount || pages.length,
+      source: !ocrRuns.length ? "text_layer" : pages.length ? "text_layer+ocr" : "ocr",
+      page_count: total,
       rows: rows.length,
       rows_located: rows.filter((r) => r._evidence).length,
       labels: labelSet.size,
       located: located.size,
       coverage,
-      low_coverage_pages: det.map((x, i) => ({ page: Number(pages[i].index) + 1, coverage: x.coverage }))
-        .filter((x) => partsListArea(rows, x.page) && x.coverage < LOW_COVERAGE).map((x) => x.page),
+      low_coverage_pages: allPages.map((p) => Number(p.index) + 1)
+        .filter((n) => partsListArea(rows, n) && pageCoverage(n) < LOW_COVERAGE),
       counts,
       kept: kept.length,
       reasons,
       ...(gun ? { guns: gun.guns } : {}),
       bom_asset_id: ownAsset,
       run_reused: reused,
-      cost_usd: cost,
+      ...(ocrRuns.length ? { ocr: ocrRuns } : {}),
+      cost_usd: cost == null && !ocrCost ? null : Math.round(((cost || 0) + ocrCost) * 1e4) / 1e4,
     };
     const status = reasons.length || counts.needs_review ? "needs_review" : "indexed";
     return finish(status, detail, {

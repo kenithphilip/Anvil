@@ -34,11 +34,13 @@ const INDEX_CHIP: Record<string, "good" | "warn" | "bad" | "ghost"> = {
 const indexLabel = (d: any) => {
   const det = d.index_detail || {};
   if (d.index_status === "needs_review") return "review" + (det.counts?.needs_review ? ` (${det.counts.needs_review})` : "") + (det.reasons?.length ? " · " + det.reasons.join(", ") : "");
-  if (d.index_status === "unsupported") return det.reason === "needs_ocr" ? "needs OCR (later)" : String(det.reason || "not indexed").replace(/_/g, " ");
-  if (d.index_status === "failed") return "index failed";
+  if (d.index_status === "unsupported") return String(det.reason || "not indexed").replace(/_/g, " ");
+  if (d.index_status === "failed") return "index failed" + (det.reason ? " · " + String(det.reason).replace(/_/g, " ") : "");
   return String(d.index_status || "").replace(/_/g, " ");
 };
-const indexable = (d: any) => d.status === "committed" && d.format === "pdf" && d.kind !== "drawing_3d";
+// G-7: scanned PDFs and images index through OCR.
+const OCR_FORMATS = new Set(["pdf", "image"]);
+const indexable = (d: any) => d.status === "committed" && OCR_FORMATS.has(d.format) && d.kind !== "drawing_3d";
 
 const MIME: Record<string, string> = {
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
@@ -98,7 +100,7 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const needsReview = staged.filter((r) => !CLEAN.has(r.match_status));
   const canDownload = canDo("drawing.download");   // data-download control
   const canIndex = canDo("drawing.index");          // index + title-block read (GD-4)
-  const unclear = staged.filter((r) => (r.match_status === "unmatched" || r.match_status === "ambiguous") && r.format === "pdf");
+  const unclear = staged.filter((r) => (r.match_status === "unmatched" || r.match_status === "ambiguous") && OCR_FORMATS.has(r.format));
   const activeKind = KINDS.find((k) => k.id === kind)!;
 
   const onFiles = async (files: FileList | null) => {

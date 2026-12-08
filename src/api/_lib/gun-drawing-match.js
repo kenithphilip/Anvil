@@ -5,16 +5,19 @@
 //
 // Kinds/formats:
 //   eg_sheet   -> pdf            (filename is the gun number, sometimes + a suffix)
-//   drawing_2d -> pdf | dwg
+//   drawing_2d -> pdf | dwg | dxf | image (PNG/JPEG/TIFF/WebP; migration 275)
 //   drawing_3d -> step           (a STEP file, or the endpoint may store a link)
 
 // Extension -> normalised format.
-const EXT_FORMAT = { pdf: "pdf", dwg: "dwg", dxf: "dwg", step: "step", stp: "step", stpz: "step" };
+const EXT_FORMAT = {
+  pdf: "pdf", dwg: "dwg", dxf: "dxf", step: "step", stp: "step", stpz: "step",
+  png: "image", jpg: "image", jpeg: "image", tif: "image", tiff: "image", webp: "image",
+};
 
 // Which formats a given artifact kind accepts.
 export const KIND_FORMATS = {
   eg_sheet:   new Set(["pdf"]),
-  drawing_2d: new Set(["pdf", "dwg"]),
+  drawing_2d: new Set(["pdf", "dwg", "dxf", "image"]),
   drawing_3d: new Set(["step"]),
 };
 

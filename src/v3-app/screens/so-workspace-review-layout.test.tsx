@@ -4,7 +4,7 @@
 // blockers, every old tab still reachable by deep link, and the Mode B
 // labels. Invented fixtures.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, waitFor, fireEvent } from "@testing-library/react";
 import { installBackend, installRbac, renderScreen } from "../test-utils";
 
@@ -63,12 +63,18 @@ const nextBtn = (c: HTMLElement) =>
   [...c.querySelectorAll("[data-testid='so-next-step-bar'] button")].find((b) => (b.textContent || "").includes("Send for approval")) as HTMLButtonElement | undefined;
 
 beforeEach(() => {
+  // The fixture's delivery date (2026-11-30) must stay in the future, or the
+  // date_in_past rule (order-delivery-date.js) puts an exception on the clean order.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-10-15T10:00:00Z"));
   installRbac("sales_engineer");
   (window as any).notifySuccess = vi.fn();
   (window as any).notifyError = vi.fn();
   (window as any).URL.createObjectURL = vi.fn(() => "blob:x");
   (window as any).URL.revokeObjectURL = vi.fn();
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe("a clean order", () => {
   it("closes the line grid, says Nothing needs a decision, and enables Send for approval", async () => {

@@ -10,9 +10,9 @@
 //     settings.docai_fallback_confidence (default 0.85, was 0.7).
 //   - cost_status.js: R7 fires on legacy gemini-2.5 pin; R8 fires
 //     on docai_fallback_confidence < 0.85.
-//   - admin/docai_settings.js: validates the three new fields
-//     (fallback_confidence range, mistral_ocr_batch boolean,
-//     gemini_media_resolution enum).
+//   - admin/docai_settings.js: validates the new fields
+//     (fallback_confidence range, gemini_media_resolution enum).
+//     The mistral_ocr_batch toggle was removed after #658.
 //   - cost_guard.js: mistral_ocr key present.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -91,7 +91,9 @@ describe("Bet 1 :: cost_guard", () => {
     expect(src).toMatch(/0\.0035/);
     // Mistral OCR is now first-class.
     expect(src).toMatch(/mistral_ocr:/);
-    expect(src).toMatch(/COST_USD_MISTRAL_OCR_3/);
+    // One OCR 4.1 page price; the OCR 3 variable is gone.
+    expect(src).toMatch(/COST_USD_MISTRAL_OCR \|\| 0\.004/);
+    expect(src).not.toMatch(/COST_USD_MISTRAL_OCR_3/);
   });
 });
 
@@ -219,7 +221,7 @@ describe("Bet 1 :: cost_status R8 (low fallback confidence)", () => {
 });
 
 describe("Bet 1 :: cost_status response surfaces new fields", () => {
-  it("returns gemini_model + fallback_confidence + mistral_ocr_batch + gemini_media_resolution", async () => {
+  it("returns gemini_model + fallback_confidence + gemini_media_resolution, and no mistral_ocr_batch", async () => {
     const { __setSvc } = await import("../api/_lib/supabase.js");
     __setSvc(buildSvc({ docai_daily_usage: [] }));
     const stripe = await import("../api/_lib/stripe-client.js");
@@ -233,7 +235,7 @@ describe("Bet 1 :: cost_status response surfaces new fields", () => {
     const res = { statusCode: 0, _json: null, setHeader() {}, end() {} };
     await handler(req, res);
     expect(res._json.fallback_confidence).toBe(0.92);
-    expect(res._json.mistral_ocr_batch).toBe(false);
+    expect(res._json).not.toHaveProperty("mistral_ocr_batch");
     expect(res._json.gemini_media_resolution).toBe("medium");
     expect(res._json.gemini_model).toMatch(/gemini-3-flash/);
   });
@@ -270,13 +272,29 @@ describe("Bet 1 :: admin/docai_settings PATCH validators", () => {
     expect(res._json.error.message).toMatch(/low, medium, high, ultra_high/);
   });
 
-  it("PATCH rejects non-boolean mistral_ocr_batch", async () => {
+  it("PATCH no longer accepts docai_mistral_ocr_batch and writes nothing", async () => {
+    const stripe = await import("../api/_lib/stripe-client.js");
+    stripe.updateTenantSettings.mockClear();
     const handler = (await import("../api/admin/docai_settings.js")).default;
-    const req = { method: "PATCH", url: "/api/admin/docai_settings", headers: {}, _body: { docai_mistral_ocr_batch: "yes" } };
+    const req = { method: "PATCH", url: "/api/admin/docai_settings", headers: {}, _body: { docai_mistral_ocr_batch: false } };
     const res = { statusCode: 0, _json: null, setHeader() {}, end() {} };
     await handler(req, res);
     expect(res.statusCode).toBe(400);
-    expect(res._json.error.message).toMatch(/boolean/);
+    expect(res._json.error.message).toMatch(/no recognised keys/);
+    expect(res._json.error.message).not.toMatch(/mistral_ocr_batch/);
+    expect(stripe.updateTenantSettings).not.toHaveBeenCalled();
+  });
+
+  it("GET no longer returns docai_mistral_ocr_batch", async () => {
+    const stripe = await import("../api/_lib/stripe-client.js");
+    stripe.tenantSettings.mockResolvedValueOnce({ docai_mistral_ocr_batch: false, docai_fallback_confidence: 0.9 });
+    const handler = (await import("../api/admin/docai_settings.js")).default;
+    const req = { method: "GET", url: "/api/admin/docai_settings", headers: {} };
+    const res = { statusCode: 0, _json: null, setHeader() {}, end() {} };
+    await handler(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(res._json).not.toHaveProperty("docai_mistral_ocr_batch");
+    expect(res._json.docai_fallback_confidence).toBe(0.9);
   });
 });
 

@@ -50,7 +50,6 @@ type CostStatus = {
   // Bet 1 additions.
   gemini_model?: string;
   fallback_confidence?: number;
-  mistral_ocr_batch?: boolean;
   gemini_media_resolution?: string;
   adapter_health: Record<string, boolean>;
   tenant_has_key: Record<string, boolean>;
@@ -391,10 +390,8 @@ export const DocAICostPanel: React.FC = () => {
     docai_daily_limits: Record<string, number | "">;
     docai_anthropic_model: string;
     docai_gemini_model: string;
-    // Bet 1: confidence-fallback slider, Mistral OCR batch flag,
-    // Gemini media_resolution picker.
+    // Bet 1: confidence-fallback slider, Gemini media_resolution picker.
     docai_fallback_confidence: number;
-    docai_mistral_ocr_batch: boolean;
     docai_gemini_media_resolution: string;
   }>({
     docai_provider_order: [],
@@ -402,7 +399,6 @@ export const DocAICostPanel: React.FC = () => {
     docai_anthropic_model: "",
     docai_gemini_model: "",
     docai_fallback_confidence: 0.85,
-    docai_mistral_ocr_batch: true,
     docai_gemini_media_resolution: "high",
   });
   const [saving, setSaving] = useState(false);
@@ -439,7 +435,6 @@ export const DocAICostPanel: React.FC = () => {
         docai_fallback_confidence: typeof next?.fallback_confidence === "number"
           ? next.fallback_confidence
           : 0.85,
-        docai_mistral_ocr_batch: next?.mistral_ocr_batch !== false,
         docai_gemini_media_resolution: next?.gemini_media_resolution || "high",
       });
     } catch (e) {
@@ -471,7 +466,6 @@ export const DocAICostPanel: React.FC = () => {
       if (Number.isFinite(fc) && fc >= 0.5 && fc <= 0.99) {
         patch.docai_fallback_confidence = Math.round(fc * 100) / 100;
       }
-      patch.docai_mistral_ocr_batch = !!form.docai_mistral_ocr_batch;
       if (["low", "medium", "high", "ultra_high"].includes(form.docai_gemini_media_resolution)) {
         patch.docai_gemini_media_resolution = form.docai_gemini_media_resolution;
       }
@@ -722,7 +716,7 @@ export const DocAICostPanel: React.FC = () => {
             </label>
 
             {/* Bet 1 (May 2026): Sonnet fallback threshold +
-                Mistral OCR batch flag + Gemini media_resolution. */}
+                Gemini media_resolution. */}
             <label className="lbl">Confidence fallback threshold ({Number(form.docai_fallback_confidence).toFixed(2)})
               <input
                 type="range"
@@ -735,16 +729,6 @@ export const DocAICostPanel: React.FC = () => {
               <div className="mono-sm" style={{ color: "var(--ink-3)", fontSize: 11 }}>
                 Below this confidence, Gemini 3 Flash extractions fall through to Sonnet 4.6 for a second pass. Default 0.85.
               </div>
-            </label>
-
-            <label className="lbl">Mistral OCR endpoint
-              <select
-                value={form.docai_mistral_ocr_batch ? "batch" : "realtime"}
-                onChange={(ev) => setForm({ ...form, docai_mistral_ocr_batch: ev.target.value === "batch" })}
-              >
-                <option value="batch">Batch (50% cheaper, slight latency)</option>
-                <option value="realtime">Realtime (lower latency, full price)</option>
-              </select>
             </label>
 
             <label className="lbl">Gemini media resolution

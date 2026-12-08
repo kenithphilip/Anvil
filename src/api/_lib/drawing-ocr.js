@@ -9,10 +9,8 @@
 
 import { ocrDocument } from "./mistral.js";
 import { chunkPdf } from "./docai/pdf-chunker.js";
-import { allowedToCall, recordCall } from "./cost_guard.js";
+import { allowedToCall, recordCall, mistralOcrCostUsd } from "./cost_guard.js";
 
-// Realtime page price (cost_guard.js notes ~$0.002 a realtime page).
-export const OCR_USD_PER_PAGE = 0.002;
 const EXCLUDE_TYPES = new Set(["table", "header", "footer"]);
 
 const strip = (t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
@@ -81,7 +79,7 @@ export async function ocrDrawing({ svc, settings, tenantId, bytes, mime, filenam
     }
     const r = await ocrDocument({ buffer, filename, mimeType: isImage ? mime : "application/pdf", opts: { settings, blocks: true } });
     const pages = (r.pages || []).map((p, i) => ({ ...p, index: map ? map[i] - 1 : Number(p.index ?? i) }));
-    const cost = Math.round(pages.length * OCR_USD_PER_PAGE * 10000) / 10000;
+    const cost = mistralOcrCostUsd(pages.length);
     await recordCall(svc, { tenantId, adapter: "mistral_ocr", costUsd: cost });
     return { ok: true, pages, page_nos: pages.map((p) => p.index + 1), model: r.model || null, cost_usd: cost, error: null };
   } catch (err) {

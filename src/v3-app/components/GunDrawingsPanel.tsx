@@ -1,6 +1,7 @@
-// Gun Drawings panel — bulk upload of EG sheets (PDF) + 2D drawings (PDF/DWG)
-// + 3D models (STEP file OR external link) per spare-matrix gun, with a
-// correct-after-upload review step and an upload track.
+// Gun Drawings panel — bulk upload of EG sheets (PDF) + 2D drawings (PDF, DXF,
+// DWG or an image) + 3D models (STEP file OR external link) per spare-matrix
+// gun, with a correct-after-upload review step and an upload track. A ZIP is
+// unpacked in the browser and its files upload one by one.
 //
 // Mounts as a right-side drawer over the Spare Matrix worksheet. Files upload
 // straight to storage (documents.upload → signed URL), then the batch is
@@ -14,16 +15,43 @@ import { AnvilBackend } from "../lib/api";
 import { canDo } from "../lib/rbac";
 
 const KINDS: { id: string; label: string; accept: string }[] = [
-  { id: "eg_sheet",   label: "EG sheet (PDF)",     accept: ".pdf" },
-  { id: "drawing_2d", label: "2D drawing (PDF/DWG)", accept: ".pdf,.dwg,.dxf" },
-  { id: "drawing_3d", label: "3D model (STEP)",     accept: ".step,.stp,.stpz" },
+  { id: "eg_sheet",   label: "EG sheet (PDF)",     accept: ".pdf,.zip" },
+  { id: "drawing_2d", label: "2D drawing (PDF/DXF/DWG/image)", accept: ".pdf,.dxf,.dwg,.png,.jpg,.jpeg,.tif,.tiff,.webp,.zip" },
+  { id: "drawing_3d", label: "3D model (STEP)",     accept: ".step,.stp,.stpz,.zip" },
 ];
 const KIND_LABEL: Record<string, string> = { eg_sheet: "EG", drawing_2d: "2D", drawing_3d: "3D" };
 const STATUS_CHIP: Record<string, "good" | "warn" | "bad" | "info"> = {
-  matched: "good", matched_suffix: "good", resolved: "good",
+  matched: "good", matched_suffix: "good", resolved: "good", new_revision: "good",
   ambiguous: "warn", unmatched: "warn", duplicate: "warn", wrong_type: "bad",
 };
-const CLEAN = new Set(["matched", "matched_suffix", "resolved"]);
+const CLEAN = new Set(["matched", "matched_suffix", "resolved", "new_revision"]);
+
+const MIME: Record<string, string> = {
+  pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  tif: "image/tiff", tiff: "image/tiff", webp: "image/webp",
+};
+const extOf = (name: string) => (name.split(".").pop() || "").toLowerCase();
+
+// Unpack any ZIP into its files, keeping only the extensions this kind
+// accepts (no nested ZIPs, no folders, no macOS metadata). Files keep their
+// base name, because the gun match reads the file name.
+export const expandZips = async (files: File[], accept: string): Promise<File[]> => {
+  const allowed = new Set(accept.split(",").map((a) => a.replace(".", "").trim()).filter((e) => e && e !== "zip"));
+  const out: File[] = [];
+  for (const f of files) {
+    if (extOf(f.name) !== "zip") { out.push(f); continue; }
+    const mod: any = await import("jszip");
+    const zip = await (mod.default || mod).loadAsync(f);
+    for (const entry of Object.values(zip.files) as any[]) {
+      const base = String(entry.name).split("/").pop() || "";
+      if (entry.dir || !base || base.startsWith("._") || String(entry.name).startsWith("__MACOSX/")) continue;
+      if (!allowed.has(extOf(base))) continue;
+      const blob: Blob = await entry.async("blob");
+      out.push(new File([blob], base, { type: MIME[extOf(base)] || "" }));
+    }
+  }
+  return out;
+};
 
 export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onClose: () => void }> = ({ matrixId, guns, onClose }) => {
   const [kind, setKind] = useState("eg_sheet");
@@ -58,12 +86,13 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
     setBusy(true); setErr(null); setMsg(null);
     try {
       const uploaded: any[] = [];
-      for (const f of Array.from(files)) {
-        // autoScan off: gun drawings are not OCR/extract inputs, so the
-        // scan_status gate doesn't apply; skip the ClamAV round-trip.
-        const up = await AnvilBackend.documents.upload(f, "gun_drawing", { autoScan: false });
+      for (const f of await expandZips(Array.from(files), activeKind.accept)) {
+        // Scanned on upload: the drawing index (G-4) parses these files, and
+        // it refuses a file that has not passed the scan.
+        const up = await AnvilBackend.documents.upload(f, "gun_drawing");
         uploaded.push({ document_id: up.documentId, filename: f.name, size: f.size });
       }
+      if (!uploaded.length) { setMsg("No " + activeKind.accept + " files found."); return; }
       const res = await AnvilBackend.spareMatrix.drawings.stage({ matrix_id: matrixId, kind, files: uploaded });
       const s = res?.summary || {};
       setMsg(`Staged ${uploaded.length} file(s): ` + (Object.entries(s).map(([k, v]) => `${v} ${k}`).join(", ") || "—"));
@@ -154,13 +183,19 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
                       <tr key={r.id} style={{ borderTop: "1px solid var(--hairline-2)" }}>
                         <td className="mono-sm">{r.original_filename || (r.link_url ? "(link)" : "—")}</td>
                         <td><Chip k="info">{KIND_LABEL[r.kind] || r.kind}{r.format ? ` · ${r.format}` : ""}</Chip></td>
-                        <td><Chip k={STATUS_CHIP[r.match_status] || "info"}>{r.match_status}</Chip></td>
+                        <td><Chip k={STATUS_CHIP[r.match_status] || "info"}>{r.match_status === "new_revision" ? "new revision" : r.match_status}{r.match_detail?.reason === "same_file" ? " · same file" : ""}</Chip></td>
                         <td>
                           <select className="input" value={r.gun_no || ""} onChange={(e) => correct(r.id, { gun_no: e.target.value })} style={{ maxWidth: 150 }}>
                             <option value="">— pick gun —</option>{guns.map((g) => <option key={g} value={g}>{g}</option>)}
                           </select>
                         </td>
-                        <td><Btn sm kind="ghost" onClick={() => correct(r.id, { status: "discarded" })}>discard</Btn></td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {r.match_status === "duplicate" && r.gun_no && r.match_detail?.reason !== "same_file" && (
+                            <Btn sm kind="ghost" title="Commit this file as the new revision; the committed one is kept as superseded"
+                              onClick={() => correct(r.id, { replace: true })}>replace (new revision)</Btn>
+                          )}
+                          <Btn sm kind="ghost" onClick={() => correct(r.id, { status: "discarded" })}>discard</Btn>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

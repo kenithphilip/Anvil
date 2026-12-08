@@ -60,8 +60,9 @@ vi.mock("../api/_lib/auth.js", () => ({
 vi.mock("../api/_lib/supabase.js", () => ({ serviceClient: () => makeSvc() }));
 vi.mock("../api/_lib/audit.js", () => ({ recordAudit: async () => {}, recordEvent: async () => {} }));
 
-import stage from "../api/spare_matrix/drawings/stage.js";
+import stage, { preMigration275 } from "../api/spare_matrix/drawings/stage.js";
 import commit from "../api/spare_matrix/drawings/commit.js";
+import update from "../api/spare_matrix/drawings/update.js";
 
 const call = async (handler, body) => {
   const req = { method: "POST", query: {}, _body: body };
@@ -112,9 +113,32 @@ describe("POST /spare_matrix/drawings/stage", () => {
   });
 
   it("flags a clean match as duplicate when a committed artifact already exists for that gun+kind", async () => {
-    tables.gun_drawings.push({ id: "existing", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed" });
+    tables.gun_drawings.push({ id: "existing", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed", document_id: "d0" });
     const res = await call(stage, { matrix_id: "m1", kind: "eg_sheet", files: [{ document_id: "d1", filename: "GUN-12.pdf" }] });
     expect(res._json.staged[0].match_status).toBe("duplicate");
+    expect(res._json.staged[0].match_detail).toMatchObject({ duplicate_of: "committed", committed_id: "existing", reason: "committed_exists" });
+  });
+
+  it("marks the same file re-uploaded for the same gun as same_file", async () => {
+    tables.gun_drawings.push({ id: "existing", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed", document_id: "d1" });
+    const res = await call(stage, { matrix_id: "m1", kind: "eg_sheet", files: [{ document_id: "d1", filename: "GUN-12.pdf" }] });
+    expect(res._json.staged[0].match_detail.reason).toBe("same_file");
+  });
+
+  it("stages DXF and image 2D drawings with their own formats", async () => {
+    const res = await call(stage, { matrix_id: "m1", kind: "drawing_2d", files: [
+      { document_id: "d1", filename: "GUN-12.dxf" }, { document_id: "d2", filename: "GUN-13.png" },
+    ] });
+    const byFile = Object.fromEntries(res._json.staged.map((r) => [r.original_filename, r]));
+    expect(byFile["GUN-12.dxf"]).toMatchObject({ format: "dxf", match_status: "matched" });
+    expect(byFile["GUN-13.png"]).toMatchObject({ format: "image", match_status: "matched" });
+  });
+
+  it("maps rows to the pre-275 formats when the database lags the migration", () => {
+    expect(preMigration275({ format: "dxf", match_status: "matched" }).format).toBe("dwg");
+    const img = preMigration275({ format: "image", gun_no: "GUN-13", row_id: "g2", match_status: "matched", match_detail: {} });
+    expect(img).toMatchObject({ format: null, gun_no: null, row_id: null, match_status: "wrong_type" });
+    expect(preMigration275({ format: "pdf", match_status: "matched" }).format).toBe("pdf");
   });
 
   it("404s an unknown matrix and 400s a bad kind", async () => {
@@ -146,5 +170,56 @@ describe("POST /spare_matrix/drawings/commit", () => {
     expect(res._json.committed).toEqual([]);
     expect(res._json.skipped[0].reason).toMatch(/already committed/);
     expect(tables.gun_drawings.find((r) => r.id === "s1").match_status).toBe("duplicate");
+  });
+});
+
+describe("POST /spare_matrix/drawings/update replace", () => {
+  const dupRow = (extra) => ({ id: "s1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet",
+    match_status: "duplicate", match_detail: { reason: "committed_exists" }, document_id: "d9", status: "staged", ...extra });
+
+  it("turns a duplicate of a committed drawing into a new revision", async () => {
+    tables.gun_drawings = [
+      { id: "c1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed" },
+      dupRow(),
+    ];
+    const res = await call(update, { id: "s1", replace: true });
+    expect(res._status).toBe(200);
+    expect(tables.gun_drawings.find((r) => r.id === "s1").match_status).toBe("new_revision");
+  });
+
+  it("refuses the same file, and a gun with nothing committed", async () => {
+    tables.gun_drawings = [
+      { id: "c1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed" },
+      dupRow({ match_detail: { reason: "same_file" } }),
+    ];
+    expect((await call(update, { id: "s1", replace: true }))._status).toBe(400);
+    tables.gun_drawings = [dupRow()];
+    expect((await call(update, { id: "s1", replace: true }))._status).toBe(400);
+  });
+});
+
+describe("POST /spare_matrix/drawings/commit revisions and BOM asset", () => {
+  it("supersedes the committed revision and records supersedes_id", async () => {
+    tables.gun_drawings = [
+      { id: "c1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", status: "committed", document_id: "d0" },
+      { id: "s1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", kind: "eg_sheet", match_status: "new_revision", document_id: "d9", status: "staged" },
+    ];
+    const res = await call(commit, { matrix_id: "m1" });
+    expect(res._json.committed).toEqual(["s1"]);
+    expect(res._json.superseded).toEqual([{ id: "c1", by: "s1" }]);
+    expect(tables.gun_drawings.find((r) => r.id === "c1").status).toBe("superseded");
+    expect(tables.gun_drawings.find((r) => r.id === "s1")).toMatchObject({ status: "committed", supersedes_id: "c1", match_status: "new_revision" });
+  });
+
+  it("copies the gun's BOM asset from the matrix row, else from the gun number", async () => {
+    tables.spare_matrix_rows[0].bom_asset_id = "a-row";
+    tables.bom_assets = [{ id: "a-code", tenant_id: TENANT, asset_code: "GUN-13", revision: "" }];
+    tables.gun_drawings = [
+      { id: "s1", tenant_id: TENANT, matrix_id: "m1", row_id: "g1", gun_no: "GUN-12", kind: "eg_sheet", match_status: "matched", document_id: "d1", status: "staged" },
+      { id: "s2", tenant_id: TENANT, matrix_id: "m1", row_id: null, gun_no: "GUN-13", kind: "eg_sheet", match_status: "resolved", document_id: "d2", status: "staged" },
+    ];
+    await call(commit, { matrix_id: "m1" });
+    expect(tables.gun_drawings.find((r) => r.id === "s1").bom_asset_id).toBe("a-row");
+    expect(tables.gun_drawings.find((r) => r.id === "s2").bom_asset_id).toBe("a-code");
   });
 });

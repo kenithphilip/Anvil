@@ -18,10 +18,11 @@ describe("format classification", () => {
     expect(extensionOf("model.STP")).toBe("stp");
     expect(extensionOf("noext")).toBe("");
   });
-  it("maps extensions to formats (pdf / dwg / step)", () => {
+  it("maps extensions to formats (pdf / dwg / dxf / image / step)", () => {
     expect(formatOf("a.pdf")).toBe("pdf");
     expect(formatOf("a.dwg")).toBe("dwg");
-    expect(formatOf("a.dxf")).toBe("dwg");   // DXF is a 2D CAD format -> dwg bucket
+    expect(formatOf("a.dxf")).toBe("dxf");   // own format since migration 275 (readable; DWG is binary)
+    for (const ext of ["png", "jpg", "JPEG", "tif", "tiff", "webp"]) expect(formatOf("a." + ext)).toBe("image");
     expect(formatOf("a.step")).toBe("step");
     expect(formatOf("a.stp")).toBe("step");
     expect(formatOf("a.xlsx")).toBe(null);
@@ -30,6 +31,9 @@ describe("format classification", () => {
     expect([...KIND_FORMATS.eg_sheet]).toEqual(["pdf"]);
     expect(KIND_FORMATS.drawing_2d.has("dwg")).toBe(true);
     expect(KIND_FORMATS.drawing_2d.has("pdf")).toBe(true);
+    expect(KIND_FORMATS.drawing_2d.has("dxf")).toBe(true);
+    expect(KIND_FORMATS.drawing_2d.has("image")).toBe(true);
+    expect(KIND_FORMATS.eg_sheet.has("image")).toBe(false);
     expect(KIND_FORMATS.drawing_3d.has("step")).toBe(true);
     expect(KIND_FORMATS.drawing_3d.has("pdf")).toBe(false);
   });

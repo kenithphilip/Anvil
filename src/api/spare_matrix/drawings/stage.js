@@ -15,6 +15,16 @@ import { matchBatch, normGun } from "../../_lib/gun-drawing-match.js";
 
 const KINDS = new Set(["eg_sheet", "drawing_2d", "drawing_3d"]);
 
+// The pre-275 format set (197:28) for one staged row.
+export const preMigration275 = (r) => {
+  if (r.format === "dxf") return { ...r, format: "dwg" };
+  if (r.format === "image") {
+    return { ...r, format: null, gun_no: null, row_id: null, match_status: "wrong_type",
+      match_detail: { ...(r.match_detail || {}), reason: "image drawings need migration 275" } };
+  }
+  return r;
+};
+
 export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;
   applyCors(req, res);
@@ -41,22 +51,27 @@ export default async function handler(req, res) {
     // duplicate detection (one committed artifact per gun+kind).
     const [gunsQ, committedQ] = await Promise.all([
       svc.from("spare_matrix_rows").select("id, gun_no").eq("tenant_id", ctx.tenantId).eq("matrix_id", matrixId),
-      svc.from("gun_drawings").select("gun_no").eq("tenant_id", ctx.tenantId).eq("matrix_id", matrixId).eq("kind", kind).eq("status", "committed"),
+      svc.from("gun_drawings").select("id, gun_no, document_id").eq("tenant_id", ctx.tenantId).eq("matrix_id", matrixId).eq("kind", kind).eq("status", "committed"),
     ]);
     if (gunsQ.error) throw new Error(gunsQ.error.message);
     const gunRows = (gunsQ.data || []).filter((r) => r.gun_no);
-    const committedGuns = new Set((committedQ.data || []).map((r) => normGun(r.gun_no)));
+    const committedByGun = new Map((committedQ.data || []).map((r) => [normGun(r.gun_no), r]));
 
     const matched = matchBatch(files, kind, gunRows);
 
     const rows = matched.map((m) => {
       const f = m.file || {};
       // A clean match that already has a committed artifact is a duplicate.
+      // The same bytes again (the upload dedupes by hash, so the same
+      // document_id) is a no-op re-upload: 'same_file', discard only. Other
+      // bytes may be a new revision: the reviewer can choose "Replace".
       let status = m.status;
       let detail = m.detail || {};
-      if ((status === "matched" || status === "matched_suffix") && m.gun_no && committedGuns.has(normGun(m.gun_no))) {
+      const prior = m.gun_no ? committedByGun.get(normGun(m.gun_no)) : null;
+      if ((status === "matched" || status === "matched_suffix") && prior) {
         status = "duplicate";
-        detail = { ...detail, duplicate_of: "committed" };
+        const sameFile = !!(f.document_id && prior.document_id && f.document_id === prior.document_id);
+        detail = { ...detail, duplicate_of: "committed", committed_id: prior.id, reason: sameFile ? "same_file" : "committed_exists" };
       }
       return {
         tenant_id: ctx.tenantId,
@@ -81,7 +96,13 @@ export default async function handler(req, res) {
       };
     });
 
-    const ins = await svc.from("gun_drawings").insert(rows).select("*");
+    let ins = await svc.from("gun_drawings").insert(rows).select("*");
+    // Migration 275 adds the 'dxf' and 'image' formats. On a database that
+    // lags it, keep the batch: store DXF as 'dwg' (the old bucket) and hold
+    // images back as wrong_type, rather than fail every file in the batch.
+    if (ins.error && /format_check/i.test(ins.error.message || "")) {
+      ins = await svc.from("gun_drawings").insert(rows.map(preMigration275)).select("*");
+    }
     if (ins.error) throw new Error(ins.error.message);
 
     const summary = ins.data.reduce((acc, r) => { acc[r.match_status] = (acc[r.match_status] || 0) + 1; return acc; }, {});

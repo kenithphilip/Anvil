@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Banner, Btn, Card, Chip, fmtINR } from "../lib/primitives";
 import { Icon } from "../lib/icons";
 import { AnvilBackend } from "../lib/api";
+import { PartDrawings } from "./PartDrawings";
 
 // Item detail drawer.
 //
@@ -95,7 +96,7 @@ export const ItemDetailDrawer: React.FC<{
   canEdit?: boolean;
 }> = ({ item, onClose, onSaved, canEdit = true }) => {
   const isNew = !item || !item.id;
-  const [tab, setTab] = useState<"id" | "class" | "tax" | "inv" | "spec" | "customers" | "used" | "custom">("id");
+  const [tab, setTab] = useState<"id" | "class" | "tax" | "inv" | "spec" | "customers" | "used" | "drawings" | "custom">("id");
   // "Used in orders" tab data (backlog #15). Lazy-loaded the first
   // time the operator opens the tab so the drawer's initial open isn't
   // slowed by the reverse order scan.
@@ -295,6 +296,7 @@ export const ItemDetailDrawer: React.FC<{
           <TabBtn active={tab === "spec"} onClick={() => setTab("spec")}>Specifications</TabBtn>
           <TabBtn active={tab === "customers"} onClick={() => setTab("customers")}>Used by these customers</TabBtn>
           {!isNew && <TabBtn active={tab === "used"} onClick={() => setTab("used")}>Used in orders</TabBtn>}
+          {!isNew && item?.part_no && <TabBtn active={tab === "drawings"} onClick={() => setTab("drawings")}>Drawings</TabBtn>}
           <TabBtn active={tab === "custom"} onClick={() => setTab("custom")}>Custom fields</TabBtn>
         </div>
 
@@ -532,6 +534,8 @@ export const ItemDetailDrawer: React.FC<{
               itemCreatedAt={item?.created_at || null}
             />
           )}
+
+          {tab === "drawings" && item?.part_no && <PartDrawings partNos={[item.part_no]} />}
 
           {tab === "custom" && (
             <CustomFieldsTab definitions={fieldDefs} values={fieldValues} setValues={setFieldValues} />

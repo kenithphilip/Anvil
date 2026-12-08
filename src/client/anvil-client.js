@@ -1671,6 +1671,10 @@
       ).toString()),
       // G-5 review: { id, link_status | part_no | bbox } or { drawing_id, create | confirm_all }.
       calloutsUpdate: async (payload) => apiFetch("/api/spare_matrix/drawings/callouts/update", { method: "POST", body: payload || {} }),
+      // G-8: the vision fallback. vision() reads the switch and the measurements; visionMeasure(id) measures one drawing; visionSet(bool) is the switch.
+      vision: async () => apiFetch("/api/spare_matrix/drawings/vision"),
+      visionMeasure: async (id) => apiFetch("/api/spare_matrix/drawings/vision", { method: "POST", body: { id } }),
+      visionSet: async (enabled) => apiFetch("/api/spare_matrix/drawings/vision", { method: "POST", body: { enabled } }),
     },
   };
 

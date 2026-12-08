@@ -568,6 +568,29 @@ A re-index replaces callouts with `link_status` in `auto`, `needs_review`,
 5. **The gun link prefers the base BOM revision** (`gun-asset-link.js:9-27`).
    That rule stays. The drawing carries its own revision.
 
+As built (G-9, `src/api/_lib/drawing-revisions.js`, wired into the index
+route):
+
+- The diff runs on every index of a row with `supersedes_id`. Parts come
+  from the parts-list rows; a rejected callout is not part of either
+  revision. "Moved" needs both: an old balloon's spot is empty in the new
+  revision, and the same part and label are at a new spot. A balloon added
+  beside the old one is not a move. A box with no page size is never "moved".
+- Carry-over sets `link_detail.carried_from` to the old callout's id and
+  leaves `confirmed_by` empty, because no person confirmed the new callout.
+  The diff counts the carried confirmations (`carried`).
+- The spare-matrix warning: the matrix screen reads the committed drawings'
+  `revision_diff.removed` and marks a cell that still holds a removed part
+  (amber border, the reason in the tooltip). Removing the part from the cell
+  clears the warning.
+- The BOM check compares part keys (`normPart`). A quantity missing on either
+  side is not a difference. It runs on every index, not only on a new
+  revision, and it is not a review reason: a reason would keep the drawing
+  in review after every callout is decided.
+- The viewer gets `revision` from the callouts route: the revision, the row it
+  replaced (with **Open the old file**; the download route serves a
+  superseded row), the diff and the BOM check.
+
 ---
 
 ## 8. Viewer
@@ -634,7 +657,7 @@ route (`router.js:1138-1140`), and in `anvil-client.js` under
 | Route | Verb | Gate | Tenancy |
 |---|---|---|---|
 | `POST /api/spare_matrix/drawings/index` `{ id, mode: 'identify' \| 'full' }` | write | `requireAction(ctx, "drawing.index")` | read the `gun_drawings` row with `tenant_id`; 404 if absent; read the `documents` row with `tenant_id` (as `download.js:45-46`); scan gate; every insert carries `ctx.tenantId` |
-| `GET /api/spare_matrix/drawings/callouts?drawing_id=` | read | `requirePermission(ctx, "read")` | parent row by `tenant_id` first, then callouts by `tenant_id` and `document_id` |
+| `GET /api/spare_matrix/drawings/callouts?drawing_id=` | read | `requirePermission(ctx, "read")` | parent row by `tenant_id` first, then callouts by `tenant_id` and `document_id`; G-9 adds `revision` (the replaced row read by `tenant_id`) |
 | `POST /api/spare_matrix/drawings/callouts/update` `{ id, link_status?, part_no?, bbox? }` and create (manual box) | write | `drawing.index` | load the callout by `tenant_id` and `id`; 404 if absent; update with both filters |
 | `GET /api/spare_matrix/drawings/locate?part_no=&row_id=\|bom_asset_id=` | read | `read` | callouts by `tenant_id` and `part_key`, joined to committed `gun_drawings` by `tenant_id`; only `auto` and `confirmed` unless `include_unconfirmed=1` |
 | `GET /api/spare_matrix/drawings/vision` | read | `read` | the switch from `tenant_settings` and the golden set from `drawing_callouts` and `gun_drawings`, each by `tenant_id` |

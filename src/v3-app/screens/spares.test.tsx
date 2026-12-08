@@ -16,6 +16,30 @@ beforeEach(() => {
 });
 
 describe("Spares", () => {
+  it("warns on a cell that still holds a part a new drawing revision removed (G-9)", async () => {
+    installBackend({
+      customers: { list: async () => [{ id: "c1", customer_name: "Customer A" }] },
+      spareMatrix: {
+        list: async () => ({ matrices: [{ id: "m1", customer_id: "c1", project_name: "P", name: "Matrix A", updated_at: "2026-01-23T00:00:00Z" }] }),
+        get: async () => ({
+          matrix: { id: "m1", customer_id: "c1", project_name: "P", name: "Matrix A" },
+          columns: [{ id: "col1", col_name: "TIP", category: "Consumable", locked: false }],
+          rows: [{ id: "r1", gun_no: "G-1", qty: 1, spare_values: { TIP: "AB-1\nAB-2" } }],
+          recommended: [],
+        }),
+        update: async () => ({}),
+        drawings: {
+          list: async () => ({ drawings: [{ id: "w1", row_id: "r1", index_detail: { revision_diff: { to_revision: "B", removed: [{ part_no: "AB-2" }] } } }] }),
+        },
+      },
+    });
+    const mod = await import("./spares");
+    const { container } = renderScreen(mod.default);
+    for (let i = 0; i < 120 && !container.querySelector("[data-sm-removed]"); i++) await new Promise((r) => setTimeout(r, 5));
+    const cell = container.querySelector("[data-sm-removed]");
+    expect(cell?.getAttribute("title")).toBe("AB-2 was removed in drawing revision B");
+  });
+
   it("renders without throwing", async () => {
     const mod = await import("./spares");
     const Screen = mod.default;

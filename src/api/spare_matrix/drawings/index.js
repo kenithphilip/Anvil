@@ -26,6 +26,12 @@
 // page still under 60 % after OCR goes to the vision model (drawing-vision.js).
 // Vision adds only labels OCR and the text layer missed, and every vision box
 // goes to review. index_detail.vision lists each call with its cost.
+//
+// G-9: a new revision (supersedes_id) is compared with the revision it
+// replaced (index_detail.revision_diff, and an audit row), and the old
+// revision's confirmations carry over to the same part and label at the same
+// spot. When the title-block revision differs from the gun's BOM revision,
+// index_detail.bom_check holds both and the parts-list difference.
 
 import { applyCors, handlePreflight, json, readBody, sendError } from "../../_lib/cors.js";
 import { resolveContext, requirePermission, requireAction } from "../../_lib/auth.js";
@@ -42,6 +48,8 @@ import { normGun } from "../../_lib/gun-drawing-match.js";
 import { normPart } from "../../_lib/line-compare.js";
 import { ocrDrawing, ocrPage, ocrText } from "../../_lib/drawing-ocr.js";
 import { visionBalloons } from "../../_lib/drawing-vision.js";
+import { revisionDiff, carryOver, bomCheck } from "../../_lib/drawing-revisions.js";
+import { gunCategories } from "./callouts.js";
 import {
   normLabel, partsListArea, detectBalloons, linkCallouts, lowerScoreWins,
   lineBlocks, growRowsToTable, gunsNamedOnPages, gunCheck,
@@ -145,7 +153,7 @@ export default async function handler(req, res) {
     // so a database without migration 276 stops here.
     let kept = [];
     if (mode === "full") {
-      const ex = await svc.from("drawing_callouts").select("id, kind, page_no, label, bbox, link_status, source")
+      const ex = await svc.from("drawing_callouts").select("id, kind, page_no, label, bbox, link_status, source, part_no, part_key, qty")
         .eq("tenant_id", ctx.tenantId).eq("document_id", doc.id);
       if (ex.error && MIGRATION_RE.test(ex.error.message || "")) {
         return json(res, 409, { error: { code: "NEEDS_MIGRATION", message: "Indexing drawings needs migration 276. Ask an admin to apply it." } });
@@ -343,15 +351,32 @@ export default async function handler(req, res) {
     }
 
     let linked = null;
+    let ownLines = [];
     for (const assetId of [...new Set(assets)]) {
       let bomLines = [];
       if (assetId) {
-        const bl = await svc.from("bom_lines").select("part_no, balloon_no").eq("tenant_id", ctx.tenantId).eq("asset_id", assetId);
+        const bl = await svc.from("bom_lines").select("part_no, balloon_no, qty").eq("tenant_id", ctx.tenantId).eq("asset_id", assetId);
         if (bl.error) throw new Error(bl.error.message);
         bomLines = bl.data || [];
       }
+      if (assetId === ownAsset) ownLines = bomLines;
       const out = linkCallouts({ callouts, partsListRows: rows, bomLines, supersessionMap, itemPartKeys, pages: allPages, rowSource: pages.length ? "text_layer" : "ocr" });
       linked = linked ? linked.map((c, i) => lowerScoreWins(c, out[i])) : out;
+    }
+
+    // G-9: the revision this one replaced. Its callouts stay with its own file.
+    let before = null;
+    if (row.supersedes_id) {
+      const old = await svc.from("gun_drawings").select("id, document_id, revision")
+        .eq("tenant_id", ctx.tenantId).eq("id", row.supersedes_id).maybeSingle();
+      if (old.error) throw new Error(old.error.message);
+      if (old.data?.document_id && old.data.document_id !== doc.id) {
+        const oc = await svc.from("drawing_callouts").select("id, kind, page_no, label, bbox, part_no, part_key, qty, link_status")
+          .eq("tenant_id", ctx.tenantId).eq("document_id", old.data.document_id);
+        if (oc.error) throw new Error(oc.error.message);
+        before = { row: old.data, callouts: oc.data || [] };
+        linked = carryOver(linked, before.callouts);
+      }
     }
 
     // Write: drop the replaceable callouts, insert the new ones that a kept
@@ -368,6 +393,23 @@ export default async function handler(req, res) {
 
     const counts = linked.reduce((a, c) => { a[c.link_status] = (a[c.link_status] || 0) + 1; return a; }, {});
     const tb = normalized.title_block || {};
+    const revision = tb.revision || row.revision || null;
+    let revisionDetail = null;
+    if (before) {
+      const diff = revisionDiff({ oldCallouts: before.callouts, newCallouts: [...kept, ...fresh], matrix: await gunCategories(svc, ctx.tenantId, row.row_id) });
+      const carried = fresh.filter((c) => c.link_detail?.carried_from).length;
+      revisionDetail = { from_id: before.row.id, from_revision: before.row.revision || null, to_revision: revision, carried, ...diff };
+      await recordAudit(ctx, {
+        action: "gun_drawing_revision_diff", objectType: "gun_drawing", objectId: row.id,
+        detail: Object.entries(diff.counts).map(([k, v]) => k + " " + v).join(", ") + ", carried " + carried,
+      });
+    }
+    let bomRevision = null;
+    if (ownAsset) {
+      const ba = await svc.from("bom_assets").select("revision").eq("tenant_id", ctx.tenantId).eq("id", ownAsset).maybeSingle();
+      bomRevision = ba.data?.revision || null;
+    }
+    const bomDiff = bomCheck({ drawingRevision: revision, bomRevision, rows, bomLines: ownLines });
     const titleNamed = gunsNamedOnPages([{ items: [tb.asset_code, tb.drawing_no, tb.title].filter(Boolean).map((text) => ({ text })) }], candidates)[0];
     const gun = gunCheck(perPage, row.gun_no, titleNamed);
     const reasons = [];
@@ -394,13 +436,15 @@ export default async function handler(req, res) {
       run_reused: reused,
       ...(ocrRuns.length ? { ocr: ocrRuns } : {}),
       ...(vision ? { vision: vision.error === "not_configured" ? [{ error: "not_configured" }] : vision.runs } : {}),
+      ...(revisionDetail ? { revision_diff: revisionDetail } : {}),
+      ...(bomDiff ? { bom_check: bomDiff } : {}),
       cost_usd: cost == null && !callCost ? null : Math.round(((cost || 0) + callCost) * 1e4) / 1e4,
     };
     const status = reasons.length || counts.needs_review ? "needs_review" : "indexed";
     return finish(status, detail, {
       extraction_run_id: runId,
       drawing_no: tb.drawing_no || row.drawing_no || null,
-      revision: tb.revision || row.revision || null,
+      revision,
     });
   } catch (err) {
     if (failed) {

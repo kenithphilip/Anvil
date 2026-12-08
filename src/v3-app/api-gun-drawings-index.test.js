@@ -14,6 +14,7 @@ const H = vi.hoisted(() => ({
   ocrPages: () => [], ocrCalls: [], ocrError: null, budgetOk: true, recorded: [], chunked: null,
   // G-8 vision stubs: tenant settings, the Gemini answer, the calls.
   settings: {}, gemini: null, geminiCalls: [],
+  audits: [],
 }));
 
 const makeSvc = () => ({
@@ -63,7 +64,7 @@ vi.mock("../api/_lib/cors.js", () => ({
 }));
 vi.mock("../api/_lib/auth.js", async (importOriginal) => ({ ...(await importOriginal()), resolveContext: async () => H.ctx }));
 vi.mock("../api/_lib/supabase.js", () => ({ serviceClient: () => makeSvc() }));
-vi.mock("../api/_lib/audit.js", () => ({ recordAudit: async () => {}, recordEvent: async () => {} }));
+vi.mock("../api/_lib/audit.js", () => ({ recordAudit: async (_ctx, a) => { H.audits.push(a); }, recordEvent: async () => {} }));
 vi.mock("../api/_lib/stripe-client.js", () => ({ tenantSettings: async () => H.settings }));
 vi.mock("../api/_lib/docai/run.js", () => ({
   // The real pipeline stores its run; the index reuses it on a re-index.
@@ -158,6 +159,7 @@ const seed = () => {
   H.settings = {};
   H.gemini = null;
   H.geminiCalls = [];
+  H.audits = [];
   H.tables = {
     spare_matrix_rows: [
       { id: "g1", tenant_id: TENANT, matrix_id: "m1", gun_no: "GUN-12", bom_asset_id: "a1" },
@@ -515,5 +517,77 @@ describe("POST /spare_matrix/drawings/index (G-8 vision)", () => {
     expect(H.geminiCalls).toHaveLength(0);
     expect(res._json.index_detail.reasons).toEqual(expect.arrayContaining(["low_coverage", "vision_failed"]));
     expect(res._json.index_detail.vision).toEqual([{ error: "not_configured" }]);
+  });
+});
+
+// G-9: a new revision of a gun drawing (section 7).
+describe("POST /spare_matrix/drawings/index (G-9 revisions)", () => {
+  const page = (x0, y0, x1, y1) => ({ x0, y0, x1, y1, page_width: 1000, page_height: 700 });
+  const oldCallout = (id, over) => ({ id, tenant_id: TENANT, document_id: "d0", page_no: 1, qty: null, link_status: "confirmed", source: "text_layer", ...over });
+  const newRevision = () => {
+    H.tables.documents.push({ id: "d0", tenant_id: TENANT, storage_bucket: "b", storage_path: "p0", mime_type: "application/pdf", filename: "GUN-12-A.pdf", scan_status: "clean" });
+    H.tables.gun_drawings.push({ id: "w0", tenant_id: TENANT, matrix_id: "m1", row_id: "g1", gun_no: "GUN-12", kind: "drawing_2d", format: "pdf",
+      document_id: "d0", status: "superseded", revision: "A", original_filename: "GUN-12-A.pdf" });
+    Object.assign(H.tables.gun_drawings[0], { supersedes_id: "w0", revision: "B" });
+    H.tables.spare_matrix_rows[0].spare_values = { Nozzle: "AB-1009", Tip: "AB-1001" };
+    H.tables.drawing_callouts.push(
+      // Balloon 1 at the spot the new text layer finds it: carries over.
+      oldCallout("o1", { kind: "balloon", label: "1", part_no: "AB-1001", part_key: "AB1001", bbox: page(200, 200, 206, 210) }),
+      // Balloon 2 somewhere else: moved, does not carry over.
+      oldCallout("o2", { kind: "balloon", label: "2", part_no: "AB-1002", part_key: "AB1002", bbox: page(600, 150, 606, 160) }),
+      oldCallout("o3", { kind: "parts_list_row", label: "1", part_no: "AB-1001", part_key: "AB1001", qty: 2 }),
+      oldCallout("o4", { kind: "parts_list_row", label: "2", part_no: "AB-1002", part_key: "AB1002", qty: 3, link_status: "auto" }),
+      oldCallout("o5", { kind: "parts_list_row", label: "9", part_no: "AB-1009", part_key: "AB1009", qty: 1, link_status: "auto" }),
+    );
+  };
+
+  it("carries confirmations over, lists the changes, and keeps the old file's callouts", async () => {
+    newRevision();
+    const res = await post({ id: "w1" });
+    const mine = callouts().filter((c) => c.document_id === "d1");
+    const b1 = mine.find((c) => c.kind === "balloon" && c.label === "1" && c.bbox.x0 === 200);
+    expect(b1).toMatchObject({ link_status: "confirmed", link_detail: expect.objectContaining({ carried_from: "o1" }) });
+    expect(mine.find((c) => c.kind === "balloon" && c.label === "2").link_status).not.toBe("confirmed");
+    expect(mine.find((c) => c.kind === "parts_list_row" && c.label === "1").link_detail.carried_from).toBe("o3");
+    expect(callouts().filter((c) => c.document_id === "d0")).toHaveLength(5);
+
+    const diff = res._json.index_detail.revision_diff;
+    expect(diff).toMatchObject({
+      from_id: "w0", from_revision: "A", to_revision: "B", carried: 2,
+      added: [{ part_no: "AB-1003", labels: ["3"] }],
+      removed: [{ part_no: "AB-1009", labels: ["9"], matrix: ["Nozzle"] }],
+      renumbered: [],
+      moved: [{ part_no: "AB-1002", label: "2", page_no: 1 }],
+      qty_changed: [{ part_no: "AB-1002", from: 3, to: 4 }],
+    });
+    expect(H.audits.find((a) => a.action === "gun_drawing_revision_diff")).toMatchObject({ objectId: "w1" });
+    expect(res._json.index_detail.bom_check).toBeUndefined();
+  });
+
+  it("compares the drawing revision with the BOM revision when they differ", async () => {
+    H.tables.bom_assets[0].revision = "A";
+    H.tables.bom_lines[1].qty = 3;
+    const res = await post({ id: "w1" });
+    expect(res._json.index_detail.bom_check).toEqual({
+      drawing_revision: "B", bom_revision: "A", added: [], removed: [],
+      qty_changed: [{ part_no: "AB-1002", bom: 3, drawing: 4 }],
+      counts: { added: 0, removed: 0, qty_changed: 1 },
+    });
+    expect(res._json.index_detail.revision_diff).toBeUndefined();
+  });
+
+  it("gives the viewer the revision, the one it replaced, the diff and the BOM check", async () => {
+    newRevision();
+    H.tables.bom_assets[0].revision = "A";
+    await post({ id: "w1" });
+    const res = await get({ drawing_id: "w1" });
+    expect(res._json.revision).toMatchObject({
+      revision: "B",
+      replaces: { id: "w0", revision: "A", original_filename: "GUN-12-A.pdf" },
+      diff: { counts: { added: 1, removed: 1, moved: 1, qty_changed: 1, renumbered: 0 } },
+      bom_check: { drawing_revision: "B", bom_revision: "A" },
+    });
+    // The old revision's own view: no replaces, no diff.
+    expect((await get({ drawing_id: "w0" }))._json.revision).toEqual({ revision: "A", replaces: null, diff: null, bom_check: null });
   });
 });

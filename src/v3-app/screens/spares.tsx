@@ -13,6 +13,7 @@ import { lsGet, lsSet } from "../lib/storage-keys";
 import { GunDrawingsPanel } from "../components/GunDrawingsPanel";
 import { SparePartPicker } from "../components/SparePartPicker";
 import { PartDrawings } from "../components/PartDrawings";
+import { removedByRow, removedInCell } from "../components/DrawingRevisionNotes";
 import { normPart as partKeyOf } from "../../api/_lib/line-compare.js";
 import { RBAC } from "../lib/rbac";
 import { buildBomNodes, isHierarchicalBom, collapsedAssemblies, visibleBomNodes } from "../lib/bom-tree";
@@ -311,6 +312,16 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
   const [pickCell, setPickCell] = uM<{ rowId: string; colName: string; gunNo: string } | null>(null);
   // G-6: "Show on drawing" from the cell picker.
   const [drawingFor, setDrawingFor] = uM<{ partNos: string[]; rowId: string } | null>(null);
+  // G-9: parts a new drawing revision removed, per gun row, for a warning on cells that still hold them.
+  const [removedParts, setRemovedParts] = uM<Record<string, Record<string, string>>>({});
+  eM(() => {
+    if (!draft.id) return;
+    let live = true;
+    Promise.resolve(AnvilBackend?.spareMatrix?.drawings?.list?.({ matrix_id: draft.id, status: "committed" }))
+      .then((r: any) => { if (live) setRemovedParts(removedByRow(r?.drawings || [])); })
+      .catch(() => { /* no warning without the list */ });
+    return () => { live = false; };
+  }, [draft.id]);
   const [shareLink, setShareLink] = uM<string | null>(null);
   const [busyShare, setBusyShare] = uM(false);
   const [shareCopied, setShareCopied] = uM(false);
@@ -1266,6 +1277,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                       })}
                       {visibleCols.map((c) => {
                         const cellVal = (r.values || {})[c.col_name] || "";
+                        const gone = removedInCell(removedParts, r.id, cellVal);
+                        const warn = gone.length ? { borderColor: "var(--warn, #b45309)", boxShadow: "inset 0 0 0 1px var(--warn, #b45309)" } : {};
                         // Locked columns are read-only. Otherwise the cell is no
                         // longer free-text: clicking opens the part picker so the
                         // value can only be a part from THIS gun's BOM (or an
@@ -1274,7 +1287,8 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                         if (c.locked) {
                           return (
                             <td key={c.id} className="mono" style={{ minWidth: 120, verticalAlign: "top" }}>
-                              <div className="mono-sm" style={{ padding: "4px 6px", minHeight: 26, fontSize: 11.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.3, color: "var(--ink-3)" }}>{cellVal || "—"}</div>
+                              <div className="mono-sm" title={gone.join("\n") || undefined} data-sm-removed={gone.length || undefined}
+                                style={{ padding: "4px 6px", minHeight: 26, fontSize: 11.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.3, color: "var(--ink-3)", ...warn }}>{cellVal || "—"}</div>
                             </td>
                           );
                         }
@@ -1283,10 +1297,11 @@ const SMWorksheetPane = ({ matrix, onChange, onDelete, customers }) => {
                             <button type="button"
                               onClick={() => { if (r.gun_no) setPickCell({ rowId: r.id, colName: c.col_name, gunNo: String(r.gun_no) }); }}
                               disabled={!r.gun_no}
-                              title={r.gun_no ? "Pick part(s) from this gun's BOM" : "Set the gun number first"}
+                              title={gone.length ? gone.join("\n") : r.gun_no ? "Pick part(s) from this gun's BOM" : "Set the gun number first"}
+                              data-sm-removed={gone.length || undefined}
                               className="input mono"
                               // Part numbers wrap (incl. long single tokens) instead of being clipped.
-                              style={{ minHeight: 26, height: "auto", padding: "4px 6px", fontSize: 11.5, width: "100%", textAlign: "left", whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.3, cursor: r.gun_no ? "pointer" : "not-allowed", background: "var(--paper)", color: cellVal ? "var(--ink)" : "var(--ink-4)" }}>
+                              style={{ minHeight: 26, height: "auto", padding: "4px 6px", fontSize: 11.5, width: "100%", textAlign: "left", whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.3, cursor: r.gun_no ? "pointer" : "not-allowed", background: "var(--paper)", color: cellVal ? "var(--ink)" : "var(--ink-4)", ...warn }}>
                               {cellVal || "＋ pick part"}
                             </button>
                           </td>

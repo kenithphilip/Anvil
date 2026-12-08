@@ -8,6 +8,10 @@
 //
 // categories (G-6, section 8.3): for each part_key, the spare-matrix columns
 // whose cell for this gun's row holds the part.
+//
+// revision (G-9, section 7): this drawing's revision, the revision it replaced
+// (id, revision, file name, for a link to the old file), and the index's
+// revision_diff and bom_check.
 
 import { applyCors, handlePreflight, json, sendError } from "../../_lib/cors.js";
 import { resolveContext, requirePermission } from "../../_lib/auth.js";
@@ -28,7 +32,8 @@ export default async function handler(req, res) {
     if (!id) return json(res, 400, { error: { message: "drawing_id required" } });
     const svc = serviceClient();
 
-    const row = await svc.from("gun_drawings").select("id, document_id, row_id")
+    // "*": a database without migration 275 has no revision columns yet.
+    const row = await svc.from("gun_drawings").select("*")
       .eq("tenant_id", ctx.tenantId).eq("id", id).maybeSingle();
     if (row.error) throw new Error(row.error.message);
     if (!row.data) return json(res, 404, { error: { message: "drawing not found" } });
@@ -42,7 +47,16 @@ export default async function handler(req, res) {
     }
     if (q.error) throw new Error(q.error.message);
     const categories = await gunCategories(svc, ctx.tenantId, row.data.row_id);
-    return json(res, 200, { drawing_id: id, document_id: row.data.document_id, callouts: q.data || [], categories });
+    let replaces = null;
+    if (row.data.supersedes_id) {
+      const o = await svc.from("gun_drawings").select("id, revision, original_filename")
+        .eq("tenant_id", ctx.tenantId).eq("id", row.data.supersedes_id).maybeSingle();
+      if (o.error) throw new Error(o.error.message);
+      replaces = o.data || null;
+    }
+    const det = row.data.index_detail || {};
+    const revision = { revision: row.data.revision ?? null, replaces, diff: det.revision_diff || null, bom_check: det.bom_check || null };
+    return json(res, 200, { drawing_id: id, document_id: row.data.document_id, callouts: q.data || [], categories, revision });
   } catch (err) {
     sendError(res, err);
   }

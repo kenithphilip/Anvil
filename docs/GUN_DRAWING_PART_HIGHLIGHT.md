@@ -233,9 +233,19 @@ back to `committed`. Section 7 covers what happens to the parts.
 |---|---|---|---|
 | a. Text layer | `extractTextLayer` (free), plus the title-block scan of 3.2 to confirm the gun and catch a multi-gun file | status `image_only`; the scan uses the OCR text from step b | not run |
 | b. Title block and parts list | `assembly_bom` extraction through `runExtractionPipeline` (`run.js:362`) with the document id; text mode, about half the cost of sending the PDF (`text_layer.js:10-12`) | same call; the pipeline runs its own OCR layer when the text layer is empty (`ocr_layer.js:1-16`) | the existing client reader (`dxf-assembly.ts`); no LLM |
-| c. Parts-list row boxes | `line._evidence` from the run (`run.js:1387-1419`) | same, from OCR blocks | none in v1 |
+| c. Parts-list row boxes | re-stamp the rows with `stampEvidenceOnLines` (`bbox-evidence.js:181`) over line boxes built from the G-2 items (below) | same, from OCR blocks | none in v1 |
 | d. Balloon boxes | new item-level reader (4.3), free | OCR blocks, then vision if coverage is low (4.4) | later (G-10): INSERT and ATTRIB carry x and y |
 | e. Link and score | section 5 | section 5 | section 5, without boxes |
+
+Why step c does not reuse the run's own `_evidence`: the run stamps it from
+`extractTextBlocks`, which is wrong on a rotated page (SF-1) and can merge a
+row with distant text on the same baseline (SF-2). Then the parts-list
+exclusion area of 4.3 would miss the table, and the table's own ITEM column
+(which holds every balloon number) would be read as balloons. So G-4 groups
+the G-2 items into line boxes: same baseline, and a gap between neighbours of
+at most about 3 glyph heights. It passes them to `stampEvidenceOnLines` as a
+`raw_pages` layer (the function accepts any layer of that shape). Found by
+the G-3 build (#650).
 
 The run id is stored on the drawing (`gun_drawings.extraction_run_id`). The
 title block revision and drawing number are copied to
@@ -435,7 +445,7 @@ create table if not exists drawing_callouts (
   id uuid primary key default uuid_generate_v4(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   document_id uuid not null references documents(id) on delete cascade,
-  page_no int not null,
+  page_no int,                -- null for a parts-list row that was not located
   kind text not null check (kind in ('balloon', 'parts_list_row')),
   label text,                 -- normalised balloon / item no
   label_raw text,
@@ -614,7 +624,7 @@ Small PRs, in order. Each ships its caller and its tests.
 | G-1 | Formats and revisions at upload: `dxf` and `image` formats, images and ZIP in the panel, `autoScan` on, `same_file` duplicate, **Replace (new revision)** on a duplicate row, supersede on commit, copy `bom_asset_id` at commit | 275 | none |
 | G-2 | `extractTextItems` in `text_layer.js`: one box per text item, rotation-correct, own cap; tests with a rotated fixture | none | none |
 | G-3 | `src/api/_lib/drawing-callouts.js` (pure): balloon detector (4.3), linker and scores (5.2, 5.3); tests | none | none |
-| G-4 | `drawings/index` route (text PDFs): scan gate, `assembly_bom` run, row boxes, balloons, links, `index_status`; `mode: 'identify'` and **Read title blocks** for unmatched files; `drawing.index` in both lists; `drawings/callouts` read route; panel runs index after commit with a progress bar | 276 | G-1, G-2, G-3 |
+| G-4 | `drawings/index` route (text PDFs): scan gate, `assembly_bom` run, row boxes from G-2 line groups (4.2 c), balloons, links (pass `pages` to `linkCallouts`), `index_status`; `mode: 'identify'` and **Read title blocks** for unmatched files; `drawing.index` in both lists; `drawings/callouts` read route; panel runs index after commit with a progress bar | 276 | G-1, G-2, G-3 |
 | G-5 | `DrawingViewer` and review mode: `PdfPagePreview` scroll fix and `onSelect`, `BboxOverlay` `selectedId`, `callouts/update` (confirm, reassign, reject, manual box) | none | G-4 |
 | G-6 | Find: `drawings/locate`, **Show on drawing** in the spare matrix and `GunBomDrawer`, **Drawings** tab in `ItemDetailDrawer` | none | G-5 |
 | G-7 | Scanned PDFs and images: OCR on the pages that need it, same detector, cost in `index_detail`; **Read title blocks** through OCR of page 1 | none | G-4 |

@@ -102,6 +102,8 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const canDownload = canDo("drawing.download");   // data-download control
   const canIndex = canDo("drawing.index");          // index + title-block read (GD-4)
   const unclear = staged.filter((r) => (r.match_status === "unmatched" || r.match_status === "ambiguous") && OCR_FORMATS.has(r.format));
+  // Drawings committed before migration 275, or whose index never started.
+  const notIndexed = committed.filter((d) => indexable(d) && d.index_status === "not_indexed");
   const activeKind = KINDS.find((k) => k.id === kind)!;
 
   const onFiles = async (files: FileList | null) => {
@@ -182,6 +184,12 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
   const reindex = async (d: any) => {
     setBusy(true); setErr(null);
     try { await runEach([d], "full", "Indexing"); await load(); }
+    finally { setBusy(false); }
+  };
+
+  const indexAll = async () => {
+    setBusy(true); setErr(null); setMsg(null);
+    try { await runEach(notIndexed, "full", "Indexing"); await load(); }
     finally { setBusy(false); }
   };
 
@@ -287,6 +295,12 @@ export const GunDrawingsPanel: React.FC<{ matrixId: string; guns: string[]; onCl
         </Card>
 
         <Card title={`Stored drawings (${committed.length})`}>
+          {canIndex && notIndexed.length > 0 && (
+            <div style={{ marginBottom: 8 }}>
+              <Btn sm kind="ghost" disabled={busy} title="Index each stored drawing that is not indexed yet, one at a time"
+                onClick={indexAll}>Index all ({notIndexed.length})</Btn>
+            </div>
+          )}
           {byGun.length === 0 ? <div className="mono-sm" style={{ opacity: 0.6 }}>Nothing committed yet.</div> :
             byGun.map(([gun, ds]) => (
               <div key={gun} className="mono-sm" style={{ padding: "5px 0", borderTop: "1px solid var(--hairline-2)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

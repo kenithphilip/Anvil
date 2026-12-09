@@ -1,6 +1,6 @@
 # Role menus: a short main menu for each role
 
-Status: DRAFT for review. Nothing is built.
+Status: ACCEPTED 2026-12-09. The owner accepted the defaults for D-1 to D-5 (section 7). Nothing is built.
 
 ## 1. The problem
 
@@ -78,7 +78,7 @@ The route ids do not change, so links and bookmarks keep working.
 |---|---|---|
 | Source POs | Purchase Orders | These are orders to suppliers (statuses Sent to supplier, Awaiting ack, Received). SAP and Tally both call them purchase orders. |
 | Sales Ops Cockpit | Sales Dashboard | A plain name for the manager's pipeline view. |
-| Internal SOs | No-charge Orders (see D-3) | The screen holds FOC supply, warranty replacement, product trial, expected PO and internal transfer. In SAP, "internal order" means a cost object, which misleads SAP users. |
+| Internal SOs | No-charge Orders (D-3) | The screen holds FOC supply, warranty replacement, product trial, expected PO and internal transfer. In SAP, "internal order" means a cost object, which misleads SAP users. |
 | Anomaly Compute | Order Check Rules | The screen lists the rules that check each order. |
 | Profile Studio | PO Formats | It edits the stored format of each customer's PO. |
 | Eval Suites | Extraction Tests | It runs test cases against the PO reader. |
@@ -114,9 +114,9 @@ No API change and no migration. The main menu is fixed in code in phase 1. If ad
 
 **Order with open PR #628.** That PR adds a pilot nav preset for Mode B, which hides items through the same hide list. The two features work together: a hidden item leaves both the main menu and More. Both PRs change `nav-settings.ts` and the Navigation admin, so build phase 1 after #628 merges.
 
-## 7. Decisions for the owner
+## 7. Decisions (accepted 2026-12-09)
 
-| Id | Question | Proposed default |
+| Id | Question | Decision |
 |---|---|---|
 | D-1 | Is the Operator role the plant and service person, or the order clerk? #628 uses it for the Mode B clerk. | Plant and service person, as in section 3. The #628 preset can still cut it down to the clerk's two items. |
 | D-2 | Do Leads stay a separate item from Opportunities? | Yes. Salesforce users expect both. |

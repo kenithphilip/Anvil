@@ -39,7 +39,7 @@ describe("SourcePos", () => {
       const { container } = renderScreen(Screen);
       await new Promise((r) => setTimeout(r, 0));
       const html = container.innerHTML;
-      expect(html).toContain("New Source PO");
+      expect(html).toContain("New Purchase Order");
       // Form fields the user listed in the bug report.
       expect(html).toContain("Parent sales order");
       expect(html).toContain("PO reference");

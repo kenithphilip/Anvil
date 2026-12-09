@@ -106,7 +106,7 @@ const ExtractionReview = () => {
   if (list.loading) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Extraction Review" title="Extraction Review" meta="loading…" />
+        <WSTitle eyebrow="Workflows · Extraction Review" title="Extraction Review" meta="loading…" />
         <div className="ws-content"><Card><div className="body">Loading review queue…</div></Card></div>
       </div>
     );
@@ -115,7 +115,7 @@ const ExtractionReview = () => {
   if (list.error) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Extraction Review" title="Extraction Review" meta="error" />
+        <WSTitle eyebrow="Workflows · Extraction Review" title="Extraction Review" meta="error" />
         <div className="ws-content">
           <Banner kind="bad" icon={Icon.alert} title="Could not load the review queue"
                   action={<Btn sm onClick={list.reload}>Retry</Btn>}>
@@ -139,7 +139,7 @@ const ExtractionReview = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Extraction Review"
+        eyebrow="Workflows · Extraction Review"
         title="Extraction Review"
         meta={`${summary.total || 0} awaiting review`}
         right={<Btn icon kind="ghost" sm onClick={list.reload} title="Refresh">{Icon.cycle}</Btn>}

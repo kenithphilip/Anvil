@@ -99,7 +99,7 @@ const MarketplaceScreen: React.FC = () => {
   if (list.loading || imports.loading) {
     return (
       <>
-        <WSTitle eyebrow="Quality" title="Template Marketplace" meta="loading" />
+        <WSTitle eyebrow="Tools" title="Format Library" meta="loading" />
         <div className="ws-content">
           <Card><div className="body">Loading marketplace…</div></Card>
         </div>
@@ -109,7 +109,7 @@ const MarketplaceScreen: React.FC = () => {
 
   return (
     <>
-      <WSTitle eyebrow="Quality" title="Template Marketplace" meta="global format-template library" />
+      <WSTitle eyebrow="Tools" title="Format Library" meta="global format-template library" />
       <div className="ws-content">
         <Banner kind="info" icon={Icon.info} title="Marketplace defaults to hint mode">
           <span className="mono-sm">

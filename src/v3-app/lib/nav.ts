@@ -19,9 +19,10 @@ export const NAV: NavGroup[] = [
       { id: "home",      label: "My Day",        icon: Icon.bolt },
       { id: "ask",       label: "Ask Anvil",     icon: Icon.brain },
       { id: "intake",    label: "Inbox",         icon: Icon.inbox },
+      { id: "extraction-review", label: "Extraction Review", icon: Icon.inbox },
       { id: "quotes",    label: "Quotes",        icon: Icon.doc },
       { id: "so",        label: "Sales Orders",  icon: Icon.layers },
-      { id: "internal",  label: "Internal SOs",  icon: Icon.cycle },
+      { id: "internal",  label: "No-charge Orders", icon: Icon.cycle },
       { id: "approvals", label: "Approvals",     icon: Icon.shieldCheck },
     ],
   },
@@ -30,7 +31,7 @@ export const NAV: NavGroup[] = [
     items: [
       { id: "leads",            label: "Leads",          icon: Icon.flame },
       { id: "opps",             label: "Opportunities",  icon: Icon.signal },
-      { id: "sales-ops",        label: "Sales Ops Cockpit", icon: Icon.graph },
+      { id: "sales-ops",        label: "Sales Dashboard", icon: Icon.graph },
       { id: "pipeline-kanban",  label: "Pipeline Kanban",icon: Icon.diff },
       { id: "projects",         label: "Projects",       icon: Icon.briefcase },
       { id: "shipments",        label: "Shipments",      icon: Icon.truck },
@@ -39,7 +40,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Procurement",
     items: [
-      { id: "spo",                  label: "Source POs",         icon: Icon.pkg },
+      { id: "spo",                  label: "Purchase Orders",    icon: Icon.pkg },
       { id: "supplier-rfq",         label: "Supplier RFQ",       icon: Icon.send },
       { id: "spares",               label: "Spares Matrix",      icon: Icon.layers },
       { id: "items-import",         label: "Import BOM",         icon: Icon.upload },
@@ -91,23 +92,8 @@ export const NAV: NavGroup[] = [
     label: "Data",
     items: [
       { id: "customers",           label: "Customers",         icon: Icon.users },
-      { id: "customer-duplicates", label: "Customer Duplicates",icon: Icon.users },
       { id: "items",               label: "Item Master",       icon: Icon.tag },
-      { id: "graph",               label: "Master Data Graph", icon: Icon.graph },
       { id: "forecasts",           label: "Forecasts",         icon: Icon.signal },
-    ],
-  },
-  {
-    label: "Quality",
-    items: [
-      { id: "evals",     label: "Eval Suites",   icon: Icon.brain },
-      { id: "studio",    label: "Profile Studio",icon: Icon.diff },
-      // Bet 2: format-template marketplace (consumer-side surface).
-      { id: "marketplace", label: "Template Marketplace", icon: Icon.layers },
-      { id: "anomaly",   label: "Anomaly Compute", icon: Icon.alert },
-      { id: "extraction-review", label: "Extraction Review", icon: Icon.inbox },
-      { id: "duplicates",label: "Duplicates",    icon: Icon.layers },
-      { id: "agents",    label: "Agents",        icon: Icon.bolt },
     ],
   },
   {
@@ -126,7 +112,53 @@ export const NAV: NavGroup[] = [
       { id: "admin",     label: "Admin Center",  icon: Icon.settings },
     ],
   },
+  // Setup tools (docs/ROLE_MENUS.md section 3.1). Access is unchanged; for
+  // every role but admin this group sits under More.
+  {
+    label: "Tools",
+    items: [
+      { id: "evals",       label: "Extraction Tests",  icon: Icon.brain },
+      { id: "studio",      label: "PO Formats",        icon: Icon.diff },
+      // Bet 2: format-template marketplace (consumer-side surface).
+      { id: "marketplace", label: "Format Library",    icon: Icon.layers },
+      { id: "anomaly",     label: "Order Checks",      icon: Icon.alert },
+      { id: "agents",      label: "Agents",            icon: Icon.bolt },
+      { id: "graph",       label: "Master Data Graph", icon: Icon.graph },
+      { id: "duplicates",  label: "Duplicates",        icon: Icon.layers },
+      { id: "customer-duplicates", label: "Customer Duplicates", icon: Icon.users },
+    ],
+  },
 ];
+
+// Each role's main menu (docs/ROLE_MENUS.md section 3): at most 10 items, in
+// the order of its daily work. The sidebar shows these first and puts every
+// other item the role can open under More. Placement only: RBAC and the
+// Admin > Navigation hide list still decide what a role can open.
+export const MAIN_MENU: Record<string, string[]> = {
+  sales_engineer:   ["home", "intake", "quotes", "so", "opps", "leads", "customers", "spares", "shipments", "ask"],
+  sales_manager:    ["home", "approvals", "sales-ops", "opps", "quotes", "so", "customers", "cost", "spares", "ask"],
+  procurement:      ["home", "spo", "supplier-rfq", "inventory-planning", "inventory-plans", "inventory-exceptions", "inventory-suppliers", "items", "shipments", "logistics"],
+  finance:          ["home", "approvals", "invoices", "credit-notes", "einvoice", "eway-bills", "tally", "cost", "customers"],
+  operator:         ["home", "so", "internal", "shipments", "delays", "eway-bills", "svc-visits", "amc", "car"],
+  viewer:           ["home", "ask", "sales-ops", "quotes", "so", "customers", "shipments", "spares"],
+  design_engineer:  ["home", "spares", "items", "items-import", "customers", "quotes", "so", "ask"],
+  design_manager:   ["home", "spares", "items", "items-import", "approvals", "quotes", "so", "customers", "ask"],
+  customer_support: ["home", "customers", "spares", "so", "shipments", "svc-visits", "amc", "car", "ask"],
+  admin:            ["home", "approvals", "so", "quotes", "customers", "items", "audit", "security", "admin"],
+};
+
+// Splits a role's visible nav (already filtered by RBAC and the hide list)
+// into its main items, in MAIN_MENU order, groups that stay open (Tools for
+// admin), and the rest, still grouped, for More. A role with no main menu
+// gets an empty `main`, and the caller shows the groups as before.
+export const splitNav = (nav: NavGroup[], role: string): { main: NavItem[]; pinned: NavGroup[]; more: NavGroup[] } => {
+  const byId = new Map(nav.flatMap((g) => g.items).map((i) => [i.id, i] as const));
+  const main = (MAIN_MENU[role] || []).map((id) => byId.get(id)).filter((i): i is NavItem => !!i);
+  const inMain = new Set(main.map((i) => i.id));
+  const rest = nav.map((g) => ({ ...g, items: g.items.filter((i) => !inMain.has(i.id)) })).filter((g) => g.items.length > 0);
+  const isPinned = (g: NavGroup) => role === "admin" && g.label === "Tools";
+  return { main, pinned: rest.filter(isPinned), more: rest.filter((g) => !isPinned(g)) };
+};
 
 // Display tuples for each canonical RBAC role. The id MUST match the
 // id stored by RBAC.setRole / read by RBAC.role(); the previous file

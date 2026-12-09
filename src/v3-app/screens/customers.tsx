@@ -665,7 +665,7 @@ const WiredCustomers = () => {
                     <Btn sm onClick={() => { window.location.hash = "#/so?new=1"; }} title="Start a new sales order, which will register the customer">
                       {Icon.plus} new sales order
                     </Btn>
-                    <Btn sm kind="ghost" onClick={() => window.location.hash = "#/studio"} title="Open Profile Studio to seed a customer + extraction profile">
+                    <Btn sm kind="ghost" onClick={() => window.location.hash = "#/studio"} title="Open PO Formats to seed a customer + extraction profile">
                       {Icon.settings} profile studio
                     </Btn>
                   </div>

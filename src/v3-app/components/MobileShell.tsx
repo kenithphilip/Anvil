@@ -1,12 +1,12 @@
 // Mobile shell. Replaces the desktop Shell when the viewport drops
-// below 768px. Prioritises four flows that matter on the go:
-// My Day, Inbox, Approvals, Sales Orders. Everything else lives
-// behind the "More" tab which opens a full-screen drawer of every
-// nav item the user has access to.
+// below 768px. The tab bar shows the first four items of the role's main
+// menu (lib/nav.ts MAIN_MENU); a role without one gets My Day, Inbox,
+// Approvals and Sales Orders. Everything else lives behind the "More" tab,
+// which opens a full-screen drawer of every nav item the user can open.
 
 import React, { ReactNode, useEffect, useMemo, useState } from "react";
 import { Icon } from "../lib/icons";
-import type { NavGroup, RoleEntry } from "../lib/nav";
+import { splitNav, type NavGroup, type RoleEntry } from "../lib/nav";
 import type { ShellTelemetry } from "../lib/telemetry";
 
 const PRIMARY_TABS: Array<{ id: string; label: string; icon: ReactNode }> = [
@@ -14,8 +14,10 @@ const PRIMARY_TABS: Array<{ id: string; label: string; icon: ReactNode }> = [
   { id: "intake",    label: "Inbox",    icon: Icon.inbox },
   { id: "approvals", label: "Approve",  icon: Icon.shieldCheck },
   { id: "so",        label: "SOs",      icon: Icon.layers },
-  { id: "__more",    label: "More",     icon: Icon.more },
 ];
+const MORE_TAB = { id: "__more", label: "More", icon: Icon.more };
+// Short tab labels; any other item uses its menu label.
+const SHORT_LABEL: Record<string, string> = { approvals: "Approve", so: "SOs" };
 
 export interface MobileShellProps {
   children?: ReactNode;
@@ -34,6 +36,15 @@ export const MobileShell: React.FC<MobileShellProps> = ({
   const session = telemetry?.session;
   const time = telemetry?.time;
   const navItems = useMemo(() => (nav || []).flatMap((g) => g.items), [nav]);
+  // Tabs the user can open: the role's first four main items, else the
+  // fixed four. "More" is always last.
+  const tabs = useMemo(() => {
+    const main = splitNav(nav || [], role?.id || "").main;
+    const first = main.length
+      ? main.slice(0, 4).map((i) => ({ id: i.id, label: SHORT_LABEL[i.id] || i.label, icon: i.icon }))
+      : PRIMARY_TABS.filter((t) => navItems.some((n) => n.id === t.id));
+    return [...first, MORE_TAB];
+  }, [nav, navItems, role?.id]);
 
   // Auto-close the More drawer on every route change so the user
   // doesn't have to dismiss it manually.
@@ -110,14 +121,8 @@ export const MobileShell: React.FC<MobileShellProps> = ({
       )}
 
       <nav className="app-mobile-tabbar" role="tablist">
-        {PRIMARY_TABS.map((t) => {
-          const active = t.id === "__more"
-            ? moreOpen
-            : (route === t.id || (t.id === "so" && route === "so"));
-          // navItems uses nav (filtered by RBAC) so we only render a
-          // primary tab if the user can actually access it. Hide
-          // unreachable primaries; "more" is always shown.
-          if (t.id !== "__more" && !navItems.some((n) => n.id === t.id)) return null;
+        {tabs.map((t) => {
+          const active = t.id === "__more" ? moreOpen : route === t.id;
           return (
             <button
               key={t.id}

@@ -111,7 +111,7 @@ const WiredAnomaly = () => {
   if (list.loading) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Findings" title="Findings" meta="loading…" />
+        <WSTitle eyebrow="Tools · Order Checks" title="Findings" meta="loading…" />
         <div className="ws-content"><Card><div className="body">Loading findings…</div></Card></div>
       </div>
     );
@@ -120,7 +120,7 @@ const WiredAnomaly = () => {
   if (list.error) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Findings" title="Findings" meta="error" />
+        <WSTitle eyebrow="Tools · Order Checks" title="Findings" meta="error" />
         <div className="ws-content">
           <Banner kind="bad" icon={Icon.alert} title="Could not load findings"
                   action={<Btn sm onClick={list.reload}>Retry</Btn>}>
@@ -165,7 +165,7 @@ const WiredAnomaly = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Findings"
+        eyebrow="Tools · Order Checks"
         title="Findings"
         meta={`${all.length} total · ${tabs[0].count} open`}
         right={<>

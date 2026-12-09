@@ -17,6 +17,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/icons";
 import { AnvilBackend } from "../lib/api";
 import { RBAC } from "../lib/rbac";
+import { NAV, splitNav, type NavGroup } from "../lib/nav";
 import { ageLabel, draftLabel } from "../lib/helpers";
 
 interface CmdKItem {
@@ -30,20 +31,9 @@ export interface CmdKProps {
   open: boolean;
   onClose: () => void;
   onJump: (id: string) => void;
+  /** The sidebar's nav (RBAC and hide list applied). Defaults to RBAC.filterNav(NAV). */
+  nav?: NavGroup[];
 }
-
-const NAV_JUMPS: Array<{ id: string; t: string; m: string; ic: keyof typeof Icon }> = [
-  { id: "home",     t: "My Day",                 m: "G H", ic: "bolt" },
-  { id: "intake",   t: "Inbox",                  m: "G I", ic: "inbox" },
-  { id: "so",       t: "Sales Orders",           m: "G S", ic: "layers" },
-  { id: "approvals",t: "Approvals",              m: "G P", ic: "shieldCheck" },
-  { id: "leads",    t: "Leads",                  m: "G L", ic: "flame" },
-  { id: "opps",     t: "Opportunities pipeline", m: "G O", ic: "signal" },
-  { id: "tally",    t: "Tally Sync",             m: "G T", ic: "ledger" },
-  { id: "evals",    t: "Eval Suites",            m: "G E", ic: "brain" },
-  { id: "admin",    t: "Admin Center",           m: "G A", ic: "settings" },
-  { id: "audit",    t: "Audit log",              m: "G U", ic: "history" },
-];
 
 const ACTIONS: Array<{ id: string; t: string; m: string; ic: keyof typeof Icon; route: string }> = [
   { id: "new-so",       t: "Create Sales Order from PO upload", m: "C O", ic: "plus", route: "#/intake" },
@@ -64,7 +54,7 @@ const ordersOf = (resp: any): any[] => {
   return [];
 };
 
-export const CmdK: React.FC<CmdKProps> = ({ open, onClose, onJump }) => {
+export const CmdK: React.FC<CmdKProps> = ({ open, onClose, onJump, nav }) => {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [orders, setOrders] = useState<any[]>([]);
@@ -155,12 +145,18 @@ export const CmdK: React.FC<CmdKProps> = ({ open, onClose, onJump }) => {
     })),
   [gunHits, onClose]);
 
-  const navItems = useMemo<CmdKItem[]>(() =>
-    NAV_JUMPS
-      .filter((n) => RBAC.canRead(n.id))
-      .filter((n) => !query || n.t.toLowerCase().includes(query.toLowerCase()))
-      .map((n) => ({ ic: Icon[n.ic], t: n.t, m: n.m, go: () => { onJump(n.id); onClose(); } })),
-  [query, onJump, onClose]);
+  // Jump to any menu item the role can open. With no query, the role's main
+  // menu; with a query, every visible item whose name or group matches.
+  const navItems = useMemo<CmdKItem[]>(() => {
+    const groups = nav || RBAC.filterNav(NAV);
+    const all = groups.flatMap((g) => g.items.map((i) => ({ i, g: g.label })));
+    const q = query.trim().toLowerCase();
+    const mainIds = splitNav(groups, RBAC.role()).main.map((i) => i.id);
+    const pick = q
+      ? all.filter(({ i, g }) => i.label.toLowerCase().includes(q) || g.toLowerCase().includes(q))
+      : (mainIds.length ? mainIds.map((id) => all.find((x) => x.i.id === id)!) : all.slice(0, 10));
+    return pick.map(({ i, g }) => ({ ic: i.icon, t: i.label, m: g, go: () => { onJump(i.id); onClose(); } }));
+  }, [nav, query, onJump, onClose]);
 
   const actionItems = useMemo<CmdKItem[]>(() =>
     ACTIONS

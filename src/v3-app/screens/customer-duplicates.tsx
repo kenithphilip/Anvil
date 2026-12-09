@@ -142,7 +142,7 @@ const CustomerDuplicatesScreen: React.FC = () => {
   return (
     <div className="ws ws-no-rail">
       <WSTitle
-        eyebrow="Quality · Customer duplicates"
+        eyebrow="Tools · Customer duplicates"
         title="Customer duplicate review"
         meta={totals.groups + " group" + (totals.groups === 1 ? "" : "s") + " · " + totals.customers + " candidate row" + (totals.customers === 1 ? "" : "s")}
         right={<Btn sm kind="ghost" onClick={reload}>Refresh</Btn>}

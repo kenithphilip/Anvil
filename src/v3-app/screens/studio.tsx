@@ -287,7 +287,7 @@ const WiredStudioCRUD = () => {
   if (customers.loading) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Profile Studio" title="Profile Studio" meta="loading customers…" />
+        <WSTitle eyebrow="Tools · PO Formats" title="PO Formats" meta="loading customers…" />
         <div className="ws-content"><Card><div className="body">Loading customers…</div></Card></div>
       </div>
     );
@@ -295,7 +295,7 @@ const WiredStudioCRUD = () => {
   if (customers.error) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Profile Studio" title="Profile Studio" meta="error" />
+        <WSTitle eyebrow="Tools · PO Formats" title="PO Formats" meta="error" />
         <div className="ws-content">
           <Banner kind="bad" icon={Icon.alert} title="Could not load customers"
                   action={<Btn sm onClick={customers.reload}>Retry</Btn>}>
@@ -309,8 +309,8 @@ const WiredStudioCRUD = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Profile Studio"
-        title="Profile Studio"
+        eyebrow="Tools · PO Formats"
+        title="PO Formats"
         meta={selectedCustomer ? `${selectedCustomer.customer_name || selectedCustomer.customer_key} · v${currentProfile?.version || currentProfile?.version_no || "—"}` : "pick a customer"}
         right={<>
           <select

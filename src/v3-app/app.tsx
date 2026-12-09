@@ -483,7 +483,7 @@ export default function App() {
           </ErrorBoundary>
         </Shell>
       )}
-      <CmdK open={cmdkOpen} onClose={() => setCmdk(false)} onJump={(id) => { onRoute(id); setCmdk(false); }} />
+      <CmdK open={cmdkOpen} nav={navFiltered} onClose={() => setCmdk(false)} onJump={(id) => { onRoute(id); setCmdk(false); }} />
       <ThreadDrawer open={threadOpen} onClose={() => setThread(false)} />
       <ToastStack />
     </>

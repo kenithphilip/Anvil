@@ -39,7 +39,7 @@ describe("Sales Ops Cockpit", () => {
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     const html = container.innerHTML;
-    expect(html).toContain("Sales Ops Cockpit");
+    expect(html).toContain("Sales Dashboard");
     expect(html).toContain("Weighted pipeline");
     expect(html).toContain("Qualification");   // funnel stage (prettified)
     expect(html).toContain("Price");           // lost reason

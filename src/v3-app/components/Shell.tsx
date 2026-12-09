@@ -4,7 +4,7 @@
 // Pure presentation: every state lives in the parent (App.tsx). The shell
 // renders whatever children, nav tree, and live telemetry it gets handed.
 
-import React, { ReactNode, useEffect, useRef, useState } from "react";
+import React, { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/icons";
 import { Dot, Chip } from "../lib/primitives";
 import { ageLabel } from "../lib/helpers";
@@ -13,7 +13,7 @@ import { AnvilBackend } from "../lib/api";
 import { Prefs } from "../lib/preferences";
 import { signOutAndRedirect } from "../lib/session";
 import { shortcutLabel, shortcutAria } from "../lib/platform";
-import type { NavGroup, RoleEntry, NavBadge } from "../lib/nav";
+import { splitNav, type NavGroup, type NavItem, type RoleEntry, type NavBadge } from "../lib/nav";
 import type { ShellTelemetry, BadgeMap } from "../lib/telemetry";
 
 // Polling cadence for the bell. Notifications volume is low (signups,
@@ -464,6 +464,8 @@ const PillMenu: React.FC<PillMenuProps> = ({
   );
 };
 
+const NAV_MORE_KEY = "anvil:v3_nav_more";
+
 const resolveBadge = (id: string, item: { badge?: NavBadge }, badges?: BadgeMap): NavBadge | undefined => {
   // Live counts from telemetry win when present. Otherwise no badge.
   // We deliberately do NOT fall back to the static badge defined on
@@ -514,6 +516,41 @@ export const Shell: React.FC<ShellProps> = ({
     const base = (window.location.hash.match(/#\/([^?]+)/) || [])[1] || route;
     if (base) { try { window.location.hash = "#/" + base; } catch (_) { /* noop */ } }
   };
+
+  // Main menu first, the rest under More (docs/ROLE_MENUS.md). More opens
+  // when the current page is in it, so the active item is visible.
+  const { main, pinned, more } = useMemo(() => splitNav(nav || [], role?.id || ""), [nav, role?.id]);
+  const [moreOpen, setMoreOpen] = useState(() => { try { return window.localStorage.getItem(NAV_MORE_KEY) === "1"; } catch (_) { return false; } });
+  const toggleMore = () => setMoreOpen((v) => {
+    try { window.localStorage.setItem(NAV_MORE_KEY, v ? "0" : "1"); } catch (_) { /* private mode */ }
+    return !v;
+  });
+  const routeInMore = more.some((g) => g.items.some((i) => i.id === route));
+  useEffect(() => { if (routeInMore) setMoreOpen(true); }, [routeInMore]);
+  const navItem = (item: NavItem) => {
+    const badge = resolveBadge(item.id, item, badges);
+    return (
+      <button
+        type="button"
+        key={item.id}
+        className={`nav-item ${route === item.id ? "active" : ""}`}
+        onClick={() => onRoute?.(item.id)}
+        aria-current={route === item.id ? "page" : undefined}
+      >
+        <span className="nav-icon">{item.icon}</span>
+        <span className="nav-label">{item.label}</span>
+        {badge && (
+          <span className={`nav-badge ${badge.k || ""}`}>{badge.v}</span>
+        )}
+      </button>
+    );
+  };
+  const navGroup = (group: NavGroup) => (
+    <div className="nav-section" key={group.label}>
+      <div className="nav-section-label">{group.label}</div>
+      {group.items.map(navItem)}
+    </div>
+  );
 
   return (
   <div className="app">
@@ -602,29 +639,21 @@ export const Shell: React.FC<ShellProps> = ({
 
     <aside className="app-side">
       <nav className="nav">
-        {(nav || []).map((group) => (
-          <div className="nav-section" key={group.label}>
-            <div className="nav-section-label">{group.label}</div>
-            {group.items.map((item) => {
-              const badge = resolveBadge(item.id, item, badges);
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={`nav-item ${route === item.id ? "active" : ""}`}
-                  onClick={() => onRoute?.(item.id)}
-                  aria-current={route === item.id ? "page" : undefined}
-                >
-                  <span className="nav-icon">{item.icon}</span>
-                  <span className="nav-label">{item.label}</span>
-                  {badge && (
-                    <span className={`nav-badge ${badge.k || ""}`}>{badge.v}</span>
-                  )}
+        {main.length === 0 ? (nav || []).map(navGroup) : (
+          <>
+            <div className="nav-section">{main.map(navItem)}</div>
+            {pinned.map(navGroup)}
+            {more.length > 0 && (
+              <div className="nav-section">
+                <button type="button" className="nav-item" aria-expanded={moreOpen} onClick={toggleMore}>
+                  <span className="nav-icon">{Icon.more}</span>
+                  <span className="nav-label">{moreOpen ? "Less" : "More"}</span>
                 </button>
-              );
-            })}
-          </div>
-        ))}
+              </div>
+            )}
+            {moreOpen && more.map(navGroup)}
+          </>
+        )}
       </nav>
       <div className="side-foot">
         <div className="av" title={(session?.displayName || "Guest") + " · " + (role?.label || "Sales Engineer")}>

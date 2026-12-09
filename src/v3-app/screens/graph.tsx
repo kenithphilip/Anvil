@@ -203,7 +203,7 @@ const WiredGraphCytoscape = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Data · Master data graph"
+        eyebrow="Tools · Master data graph"
         title="Master data graph"
         meta={`${nodeCount} nodes · ${edgeCount} edges`}
         right={<>

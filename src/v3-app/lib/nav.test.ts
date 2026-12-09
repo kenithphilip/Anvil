@@ -1,14 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { NAV, ROLES, crumbFor } from "./nav";
+import { NAV, ROLES, MAIN_MENU, crumbFor, splitNav } from "./nav";
+import { RBAC, setRole, type Role } from "./rbac";
 
 describe("NAV", () => {
   it("has the canonical 10 sidebar groups", () => {
     // Bet 7 (May 2026) added a Sustainability group between Finance
-    // and Data for BRSR Core value-chain reporting.
+    // and Data for BRSR Core value-chain reporting. Role menus
+    // (docs/ROLE_MENUS.md) replaced Quality with Tools, at the end.
     expect(NAV.map((g) => g.label)).toEqual([
       "Workflows", "Sales", "Procurement", "Service",
       "Finance", "Sustainability",
-      "Data", "Quality", "Comms & Security", "Admin",
+      "Data", "Comms & Security", "Admin", "Tools",
     ]);
   });
   it("exposes 52 unique nav ids", () => {
@@ -62,5 +64,56 @@ describe("crumbFor", () => {
   });
   it("falls back to ['Anvil'] for unknown id", () => {
     expect(crumbFor("nope")).toEqual(["Anvil"]);
+  });
+});
+
+describe("MAIN_MENU (docs/ROLE_MENUS.md)", () => {
+  const navIds = new Set(NAV.flatMap((g) => g.items.map((i) => i.id)));
+
+  it("gives every role at most 10 known items, none twice", () => {
+    for (const r of ROLES) {
+      const ids = MAIN_MENU[r.id];
+      expect(ids, r.id).toBeTruthy();
+      expect(ids.length, r.id).toBeLessThanOrEqual(10);
+      expect(new Set(ids).size, r.id).toBe(ids.length);
+      for (const id of ids) expect(navIds.has(id), r.id + " " + id).toBe(true);
+    }
+  });
+
+  it("lists only items the role can open", () => {
+    for (const r of ROLES) {
+      setRole(r.id as Role);
+      for (const id of MAIN_MENU[r.id]) expect(RBAC.canRead(id), r.id + " " + id).toBe(true);
+    }
+    setRole("admin");
+  });
+});
+
+describe("splitNav", () => {
+  const ids = (items: Array<{ id: string }>) => items.map((i) => i.id);
+
+  it("puts the main items first, in MAIN_MENU order, and the rest under More", () => {
+    const { main, pinned, more } = splitNav(NAV, "finance");
+    expect(ids(main)).toEqual(MAIN_MENU.finance);
+    expect(pinned).toEqual([]);
+    const moreIds = more.flatMap((g) => ids(g.items));
+    for (const id of MAIN_MENU.finance) expect(moreIds).not.toContain(id);
+    expect(moreIds.length + main.length).toBe(NAV.flatMap((g) => g.items).length);
+  });
+
+  it("skips a main item the role cannot see, such as one the hide list removed", () => {
+    const nav = NAV.map((g) => ({ ...g, items: g.items.filter((i) => i.id !== "invoices") }));
+    expect(ids(splitNav(nav, "finance").main)).not.toContain("invoices");
+  });
+
+  it("keeps Tools open for admin only", () => {
+    expect(splitNav(NAV, "admin").pinned.map((g) => g.label)).toEqual(["Tools"]);
+    expect(splitNav(NAV, "sales_engineer").more.map((g) => g.label)).toContain("Tools");
+  });
+
+  it("gives a role with no main menu every group, as before", () => {
+    const { main, more } = splitNav(NAV, "no_such_role");
+    expect(main).toEqual([]);
+    expect(more.map((g) => g.label)).toEqual(NAV.map((g) => g.label));
   });
 });

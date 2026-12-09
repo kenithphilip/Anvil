@@ -28,7 +28,7 @@ const WiredDuplicates = () => {
   if (list.loading) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Duplicates" title="Duplicate detection" meta="loading…" />
+        <WSTitle eyebrow="Tools · Duplicates" title="Duplicate detection" meta="loading…" />
         <div className="ws-content"><Card><div className="body">Loading candidates…</div></Card></div>
       </div>
     );
@@ -37,7 +37,7 @@ const WiredDuplicates = () => {
   if (list.error) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="Quality · Duplicates" title="Duplicate detection" meta="error" />
+        <WSTitle eyebrow="Tools · Duplicates" title="Duplicate detection" meta="error" />
         <div className="ws-content">
           <Banner kind="bad" icon={Icon.alert} title="Could not load duplicates"
                   action={<Btn sm onClick={list.reload}>Retry</Btn>}>
@@ -56,7 +56,7 @@ const WiredDuplicates = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Duplicates"
+        eyebrow="Tools · Duplicates"
         title="Duplicate detection"
         meta={`${candidates} candidates · min score 0.70`}
         right={<>

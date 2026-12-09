@@ -622,7 +622,7 @@ const WiredShipmentsCRUD = ({ viewToggle }: { viewToggle?: React.ReactNode } = {
                 <input id="sh-order" className="input mono" placeholder="UUID — links to project / owner" value={form.order_id || ""} onChange={(ev) => setForm({ ...form, order_id: ev.target.value })} />
               </div>
               <div>
-                <label htmlFor="sh-spo" className="label">Source PO id (link)</label>
+                <label htmlFor="sh-spo" className="label">Purchase order id (link)</label>
                 <input id="sh-spo" className="input mono" placeholder="UUID — links to import PO lines" value={form.source_po_id || ""} onChange={(ev) => setForm({ ...form, source_po_id: ev.target.value })} />
               </div>
               <div className="span-2">

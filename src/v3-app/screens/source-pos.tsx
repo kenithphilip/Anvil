@@ -151,7 +151,7 @@ const WiredSourcePOs = () => {
         payload: createForm.notes ? { notes: createForm.notes } : {},
       };
       const res = await AnvilBackend?.sourcePos?.create?.(payload);
-      window.notifySuccess?.("Source PO created", payload.reference);
+      window.notifySuccess?.("Purchase order created", payload.reference);
       closeCreate();
       reload();
       if (res?.sourcePo?.id && typeof window !== "undefined") {
@@ -302,8 +302,8 @@ const WiredSourcePOs = () => {
   if (list.loading) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="loading" title="Source POs" />
-        <div className="ws-content"><Card><div className="body">Loading source POs…</div></Card></div>
+        <WSTitle eyebrow="loading" title="Purchase Orders" />
+        <div className="ws-content"><Card><div className="body">Loading purchase orders…</div></Card></div>
       </div>
     );
   }
@@ -311,7 +311,7 @@ const WiredSourcePOs = () => {
   if (list.error) {
     return (
       <div className="ws ws-no-rail">
-        <WSTitle eyebrow="error" title="Could not load source POs" />
+        <WSTitle eyebrow="error" title="Could not load purchase orders" />
         <div className="ws-content">
           <Banner kind="bad" icon={Icon.alert} title="Backend unreachable" action={<Btn sm onClick={list.reload}>Retry</Btn>}>
             <span className="mono-sm">{String(list.error.message || list.error)}</span>
@@ -324,8 +324,8 @@ const WiredSourcePOs = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Procurement · Source POs"
-        title="Source POs"
+        eyebrow="Procurement · Purchase Orders"
+        title="Purchase Orders"
         meta={`${rows.length} total · ${totalOpen} active`}
         right={<>
           <Btn icon kind="ghost" sm onClick={reload} title="Refresh">{Icon.cycle}</Btn>
@@ -346,7 +346,7 @@ const WiredSourcePOs = () => {
             return d?.orders || d?.rows || [];
           })();
           return (
-            <Card title="New Source PO" eyebrow="draft · attach to a parent sales order"
+            <Card title="New Purchase Order" eyebrow="draft · attach to a parent sales order"
                   right={<Btn sm kind="ghost" onClick={closeCreate} title="Cancel">{Icon.x}</Btn>}>
               {createErr && (
                 <Banner kind="bad" icon={Icon.alert} title="Could not create SPO">
@@ -446,7 +446,7 @@ const WiredSourcePOs = () => {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr><td colSpan={8} className="body" style={{ padding: 22, textAlign: "center", color: "var(--ink-3)" }}>
-                    No source POs in this tab. {active !== "open" && <button type="button" onClick={() => setActive("open")} className="link-btn" style={{ color: "var(--ink)", cursor: "pointer", textDecoration: "underline" }}>show open</button>}
+                    No purchase orders in this tab. {active !== "open" && <button type="button" onClick={() => setActive("open")} className="link-btn" style={{ color: "var(--ink)", cursor: "pointer", textDecoration: "underline" }}>show open</button>}
                   </td></tr>
                 ) : filtered.map((po) => {
                   const ccy = spoCurrency(po);
@@ -552,7 +552,7 @@ const WiredSourcePOs = () => {
               )}
               {receiveLines.length === 0 ? (
                 <div className="mono-sm" style={{ color: "var(--ink-4)" }}>
-                  No relational lines to receive against. (Only source POs released with line detail can be received here.)
+                  No relational lines to receive against. (Only purchase orders released with line detail can be received here.)
                 </div>
               ) : (
                 <>

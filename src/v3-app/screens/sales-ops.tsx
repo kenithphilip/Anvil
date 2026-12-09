@@ -67,7 +67,7 @@ const SalesOpsCockpit = () => {
     <>
       <WSTitle
         eyebrow="Sales · Operations"
-        title="Sales Ops Cockpit"
+        title="Sales Dashboard"
         meta={fd.as_of ? `funnel as of ${fd.as_of}` : "pipeline · funnel · win-loss"}
         right={<Btn icon kind="ghost" sm onClick={reloadAll} title="Refresh">{Icon.cycle}</Btn>}
       />

@@ -283,8 +283,8 @@ const WiredEvalsCRUD = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Eval"
-        title="Eval suites"
+        eyebrow="Tools · Extraction Tests"
+        title="Extraction tests"
         meta={`${cases.rows.length} cases · ${runs.length} runs`}
         right={<>
           <Btn icon kind="ghost" sm onClick={() => { reloadDash(); reloadCases(); }} title="Refresh">{Icon.cycle}</Btn>

@@ -66,11 +66,11 @@ const InventoryPlansScreen: React.FC = () => {
   };
 
   const onRelease = async (id: string) => {
-    if (!confirm("Release this plan to a source PO? This creates a draft source_pos record.")) return;
+    if (!confirm("Release this plan to a purchase order? This creates a draft purchase order.")) return;
     setBusy("release:" + id);
     try {
       const r = await (AnvilBackend as any)?.inventory?.plans?.release?.(id);
-      window.notifySuccess?.("Released to source PO", r?.source_po_id?.slice(0, 8) || id.slice(0, 8));
+      window.notifySuccess?.("Released to purchase order", r?.source_po_id?.slice(0, 8) || id.slice(0, 8));
       setBump((n) => n + 1);
     } catch (err: any) {
       window.notifyError?.("Release failed", err?.message || String(err));
@@ -108,7 +108,7 @@ const InventoryPlansScreen: React.FC = () => {
 
   const onBulkRelease = async () => {
     if (!checked.size) return;
-    if (!confirm("Release " + checked.size + " plans? Each creates a draft source PO.")) return;
+    if (!confirm("Release " + checked.size + " plans? Each creates a draft purchase order.")) return;
     setBusy("bulk-release");
     let ok = 0; let fail = 0;
     for (const id of checked) {

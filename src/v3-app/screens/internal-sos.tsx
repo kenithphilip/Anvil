@@ -196,8 +196,8 @@ const WiredInternalSosCRUD = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Workflows · Internal SOs"
-        title="Internal sales orders"
+        eyebrow="Workflows · No-charge Orders"
+        title="No-charge orders"
         meta={`${list.rows.length} total · ${counts.FOC_SUPPLY || 0} FOC · ${counts.WARRANTY_REPLACEMENT || 0} warranty · ${counts.PRODUCT_TRIAL || 0} trials`}
         right={<>
           <Btn icon kind="ghost" sm onClick={reload} title="Refresh">{Icon.cycle}</Btn>

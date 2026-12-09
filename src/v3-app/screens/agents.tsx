@@ -147,7 +147,7 @@ const WiredAgents = () => {
   return (
     <>
       <WSTitle
-        eyebrow="Quality · Agents"
+        eyebrow="Tools · Agents"
         title="Autonomous follow-up"
         meta={`${counts.active || 0} active · ${counts.completed || 0} completed · ${counts.failed || 0} failed`}
         right={<Btn icon kind="ghost" sm onClick={() => reload(tab)} title="Refresh">{Icon.cycle}</Btn>}

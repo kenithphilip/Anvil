@@ -79,7 +79,7 @@ The route ids do not change, so links and bookmarks keep working.
 | Source POs | Purchase Orders | These are orders to suppliers (statuses Sent to supplier, Awaiting ack, Received). SAP and Tally both call them purchase orders. |
 | Sales Ops Cockpit | Sales Dashboard | A plain name for the manager's pipeline view. |
 | Internal SOs | No-charge Orders (D-3) | The screen holds FOC supply, warranty replacement, product trial, expected PO and internal transfer. In SAP, "internal order" means a cost object, which misleads SAP users. |
-| Anomaly Compute | Order Check Rules | The screen lists the rules that check each order. |
+| Anomaly Compute | Order Checks | The screen opens on the findings of the checks on each order, with the rules in a second tab. |
 | Profile Studio | PO Formats | It edits the stored format of each customer's PO. |
 | Eval Suites | Extraction Tests | It runs test cases against the PO reader. |
 | Template Marketplace | Format Library | It is a library of PO formats. |
